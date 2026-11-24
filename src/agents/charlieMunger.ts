@@ -1,46 +1,49 @@
 import { StockMetrics } from './benjaminGraham';
 import { checkMungerSolvency } from '../utils/riskMath';
+import {
+  normalizeMetrics,
+  scoreDebtSolvencyPillar,
+} from '../utils/scoringEngine';
 
 export interface MungerAnalysisResult {
   agentId: 'munger';
   agentName: 'Charlie Munger';
-  score: number; // 0 to 100
+  score: number;
+  pillarScore?: number;
   stance: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   fragilityRating: 'LOW' | 'MODERATE' | 'CRITICAL';
   solvencyStatus: 'PRISTINE' | 'ADEQUATE' | 'OVERLEVERAGED';
   checklist: {
-    noExcessiveDebtCheck: boolean; // D/E <= 0.70
-    interestCoverageCheck: boolean; // Proxied via clean leverage profile
-    capitalDisciplineCheck: boolean; // Management not destroying capital
-    inversionTestPassed: boolean; // Stock passes "How could this company go broke?"
-    valuationRationalityCheck: boolean; // P/E <= 35
+    noExcessiveDebtCheck: boolean;
+    interestCoverageCheck: boolean;
+    capitalDisciplineCheck: boolean;
+    inversionTestPassed: boolean;
+    valuationRationalityCheck: boolean;
   };
   thesis: string;
   citations: string[];
   redFlags: string[];
 }
 
-/**
- * Deterministic quantitative evaluation of Charlie Munger's Inversion & Solvency rules.
- */
 export function evaluateMungerMetrics(metrics: StockMetrics): {
   score: number;
+  pillarScore: number;
   fragilityRating: MungerAnalysisResult['fragilityRating'];
   solvencyStatus: MungerAnalysisResult['solvencyStatus'];
   checklist: MungerAnalysisResult['checklist'];
 } {
   const { pe, debtToEquity, currentRatio } = metrics;
 
-  // 1. Inversion & Forensic Solvency Checks via riskMath
   const noExcessiveDebtCheck = debtToEquity <= 0.7;
   const solvencyStatus: MungerAnalysisResult['solvencyStatus'] = checkMungerSolvency(debtToEquity);
 
-  const interestCoverageCheck = debtToEquity <= 0.9 && (currentRatio || 1.4) >= 1.2;
+  const interestCoverageCheck =
+    (metrics.interestCoverage != null ? metrics.interestCoverage >= 3.0 : debtToEquity <= 0.9) &&
+    (currentRatio || 1.4) >= 1.2;
   const capitalDisciplineCheck = debtToEquity <= 1.1;
   const valuationRationalityCheck = pe > 0 && pe <= 35.0;
   const inversionTestPassed = noExcessiveDebtCheck && (currentRatio || 1.3) >= 1.1;
 
-  // 2. Fragility Assessment (Inverted Thinking)
   let fragilityScore = 0;
   if (!noExcessiveDebtCheck) fragilityScore += 45;
   if (pe > 40) fragilityScore += 25;
@@ -49,17 +52,23 @@ export function evaluateMungerMetrics(metrics: StockMetrics): {
   const fragilityRating: MungerAnalysisResult['fragilityRating'] =
     fragilityScore >= 50 ? 'CRITICAL' : fragilityScore >= 25 ? 'MODERATE' : 'LOW';
 
-  // 3. Quantitative Score (0 to 100)
-  let score = 0;
-  if (noExcessiveDebtCheck) score += 35;
-  else if (debtToEquity <= 1.0) score += 15;
+  const normalized = normalizeMetrics({
+    symbol: metrics.symbol,
+    companyName: metrics.companyName,
+    currentPrice: metrics.currentPrice,
+    pe,
+    pb: metrics.pb,
+    debtToEquity,
+    currentRatio,
+    interestCoverage: metrics.interestCoverage ?? null,
+    marketCap: metrics.marketCap,
+  });
 
-  if (inversionTestPassed) score += 30;
-  if (valuationRationalityCheck) score += 20;
-  if (capitalDisciplineCheck) score += 15;
+  const pillar = scoreDebtSolvencyPillar(normalized);
 
   return {
-    score: Math.min(100, Math.max(0, score)),
+    score: pillar.normalizedScore,
+    pillarScore: pillar.score,
     fragilityRating,
     solvencyStatus,
     checklist: {

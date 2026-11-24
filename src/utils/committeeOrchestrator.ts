@@ -11,20 +11,6 @@ import {
 } from '../types/agents';
 import { RiskPlanResult } from './riskEngine';
 import {
-  deriveStockMetricsFromContext,
-  generateGrahamFallbackAnalysis,
-} from '../agents/benjaminGraham';
-import {
-  deriveBuffettMetrics,
-  generateBuffettFallbackAnalysis,
-} from '../agents/warrenBuffett';
-import { generateMungerFallbackAnalysis } from '../agents/charlieMunger';
-import {
-  extractTradeParameters,
-  generateJonesFallbackAnalysis,
-} from '../agents/paulTudorJones';
-import { NSE_STOCKS } from '../data/nseStocks';
-import {
   normalizeMetrics,
   normalizeTradeParams,
   calculateGrahamScore,
@@ -33,8 +19,12 @@ import {
   calculateJonesScore,
   calculateCommitteeSynthesis,
 } from '../services/debateSimulator';
+import {
+  StockInput,
+  evaluateFourPillarScore,
+} from './scoringEngine';
 
-export interface StockContext {
+export interface StockContext extends StockInput {
   symbol: string;
   companyName: string | null;
   currentPrice: number;
@@ -115,13 +105,12 @@ Round 3: Committee Synthesis & Risk Controller Verdict
  * Generates dynamic, realistic perspectives based strictly on live fundamentals and risk metrics
  */
 function generateRealisticPerspectives(stock: StockContext, riskPlan: RiskPlanResult): AgentPerspective[] {
-  const normMetrics = normalizeMetrics(stock);
-  const normTradeParams = normalizeTradeParams(stock, riskPlan, normMetrics);
+  const { metrics: normMetrics, tradeParams: normTradeParams, pillarBreakdown, jonesResult: jResult } =
+    evaluateFourPillarScore(stock, riskPlan);
 
   const gScore = calculateGrahamScore(normMetrics);
   const bScore = calculateBuffettScore(normMetrics);
   const mScore = calculateMungerScore(normMetrics);
-  const jResult = calculateJonesScore(normMetrics, normTradeParams);
 
   const sym = normMetrics.symbol;
   const price = normMetrics.currentPrice;
@@ -137,14 +126,16 @@ function generateRealisticPerspectives(stock: StockContext, riskPlan: RiskPlanRe
   const lossPercent = normTradeParams.drawdownPct;
   const verdict = jResult.verdict;
 
-  const isGrahamCheap = price <= grahamNo || pe < 22;
+  const isGrahamCheap = price <= grahamNo || (pe > 0 && pe <= 25);
+  const isGrahamReasonable = isGrahamCheap || (pe > 0 && pe <= 35 && pillarBreakdown.valuation.score >= 14);
   const isBuffettHighRoe = roe > 18;
-  const isMungerHighDebt = de > 0.8;
+  const isMungerHighDebt = de > 1.0;
 
-  // 1. Value Specialist (Benjamin Graham)
   const grahamThesis = isGrahamCheap
-    ? `At a P/E of ${pe.toFixed(1)}, ${sym} offers a rare genuine margin of safety against intrinsic value ₹${formatINR(grahamNo)}.`
-    : `Speculative madness. At ${pe.toFixed(1)}x earnings, ${sym} trades far above its liquidation and net current asset buffer.`;
+    ? `At a P/E of ${pe.toFixed(1)}, ${sym} offers a solid margin of safety (Valuation: ${pillarBreakdown.valuation.score}/25).`
+    : isGrahamReasonable
+    ? `At ${pe.toFixed(1)}x earnings, ${sym} trades at a sensible Indian blue-chip multiple (Valuation: ${pillarBreakdown.valuation.score}/25) supported by earnings yield.`
+    : `Elevated valuation risk. At ${pe.toFixed(1)}x earnings, ${sym} scores ${pillarBreakdown.valuation.score}/25 on Valuation.`;
 
   const mosPct =
     grahamNo > 0
@@ -545,6 +536,8 @@ function generateRealisticSynthesis(
       liquidityAssessment: `NSE order book liquidity is deemed sufficient for whole-share block of ${normTradeParams.wholeShares} shares. Execution slippage expected <0.25%.`,
     },
     finalCommitteeScore: simSynth.committeeScore,
+    pillarBreakdown: simSynth.pillarBreakdown,
+    pillarScores: simSynth.pillarScores,
   };
 
   return synthesis;

@@ -554,6 +554,30 @@ export const DebateArena: React.FC<DebateArenaProps> = ({
             {synthesis.verdictDetails}
           </p>
 
+          {synthesis.pillarBreakdown && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
+              {[
+                synthesis.pillarBreakdown.valuation,
+                synthesis.pillarBreakdown.businessQuality,
+                synthesis.pillarBreakdown.debtSolvency,
+                synthesis.pillarBreakdown.downsideRisk,
+              ].map((pillar) => (
+                <div
+                  key={pillar.id}
+                  className="rounded-lg border border-white/10 bg-navy-950/70 px-2.5 py-2"
+                >
+                  <span className="block text-[9px] uppercase tracking-wider text-slate-400 font-semibold truncate">
+                    {pillar.name}
+                  </span>
+                  <span className="font-mono text-sm font-bold text-white">
+                    {pillar.score}
+                    <span className="text-[10px] text-slate-400">/25</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             {/* Agreements */}
             <div className="rounded-lg border border-white/10 bg-navy-950/60 p-2.5">

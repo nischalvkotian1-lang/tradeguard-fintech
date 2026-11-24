@@ -184,5 +184,29 @@ describe('TradeGuard App Component Integration Tests', () => {
         { timeout: 3000 }
       );
     });
+
+    it('displays per-pillar x/25 scores and APPROVED verdict for TCS', async () => {
+      render(<App />);
+
+      const searchInput = screen.getByLabelText(/search nse stock symbol/i);
+      fireEvent.change(searchInput, { target: { value: 'TCS' } });
+
+      const stockItem = await screen.findByText(/tata consultancy services/i);
+      fireEvent.click(stockItem);
+
+      const budgetInput = screen.getByLabelText(/trade capital allocation in ₹/i);
+      fireEvent.change(budgetInput, { target: { value: '100000' } });
+
+      await waitFor(
+        () => {
+          expect(screen.getByTestId('verdict-banner-pill')).toHaveTextContent(/APPROVED/i);
+          expect(screen.getByTestId('pillar-score-graham')).toHaveTextContent(/\/25/);
+          expect(screen.getByTestId('pillar-score-buffett')).toHaveTextContent(/\/25/);
+          expect(screen.getByTestId('pillar-score-munger')).toHaveTextContent(/\/25/);
+          expect(screen.getByTestId('pillar-score-jones')).toHaveTextContent(/\/25/);
+        },
+        { timeout: 3000 }
+      );
+    });
   });
 });

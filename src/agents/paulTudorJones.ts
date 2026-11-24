@@ -1,21 +1,27 @@
 import { StockMetrics } from './benjaminGraham';
 import { RiskPlanResult, RISK_ALLOCATION_CONFIGS } from '../utils/riskEngine';
+import {
+  normalizeMetrics,
+  normalizeTradeParams,
+  scoreDownsideRiskPillar,
+} from '../utils/scoringEngine';
 
 export interface JonesAnalysisResult {
   agentId: 'jones';
   agentName: 'Paul Tudor Jones';
-  score: number; // 0 to 100
+  score: number;
+  pillarScore?: number;
   stance: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   verdict: 'APPROVED' | 'CONDITIONAL_APPROVAL' | 'VETOED';
-  riskRewardRatio: string; // e.g. "1 : 2.0"
-  maxCapitalAtRisk: number; // strictly capped rupee loss
+  riskRewardRatio: string;
+  maxCapitalAtRisk: number;
   executionDirective: string;
   checklist: {
-    wholeShareCapacityCheck: boolean; // budget >= currentPrice
-    asymmetricRewardCheck: boolean; // Target >= 1.5x stop-loss
-    lossCappedCheck: boolean; // Rupee loss within risk threshold
-    liquidityCheck: boolean; // High daily volume, low slippage
-    stopLossEnforcedCheck: boolean; // Non-negotiable exit level set
+    wholeShareCapacityCheck: boolean;
+    asymmetricRewardCheck: boolean;
+    lossCappedCheck: boolean;
+    liquidityCheck: boolean;
+    stopLossEnforcedCheck: boolean;
   };
   thesis: string;
   citations: string[];
@@ -34,14 +40,12 @@ export interface TradeParameters {
   maxPlannedLoss: number;
 }
 
-/**
- * Deterministic quantitative risk control & veto evaluation.
- */
 export function evaluateJonesMetrics(
   metrics: StockMetrics,
   tradeParams: TradeParameters
 ): {
   score: number;
+  pillarScore: number;
   verdict: JonesAnalysisResult['verdict'];
   riskRewardRatio: string;
   maxCapitalAtRisk: number;
@@ -51,39 +55,68 @@ export function evaluateJonesMetrics(
     tradeParams;
   const { debtToEquity } = metrics;
 
-  // 1. Core Defensive Checks
   const wholeShareCapacityCheck = budget >= currentPrice && recommendedShares > 0;
   const riskPerShare = Math.max(0.01, currentPrice - stopLossPrice);
   const rewardPerShare = Math.max(0, targetPrice - currentPrice);
   const rrMultiple = Number((rewardPerShare / riskPerShare).toFixed(1));
   const asymmetricRewardCheck = rrMultiple >= 1.5;
   const lossCappedCheck = maxPlannedLoss > 0 && maxPlannedLoss <= budget * 0.15;
-  const liquidityCheck = metrics.marketCap > 1000; // proxy for NSE liquidity
+  const liquidityCheck = metrics.marketCap > 1000;
   const stopLossEnforcedCheck = stopLossPrice > 0 && stopLossPrice < currentPrice;
 
-  // 2. Binding Veto Logic
   let verdict: JonesAnalysisResult['verdict'] = 'APPROVED';
 
   if (!wholeShareCapacityCheck) {
     verdict = 'VETOED';
-  } else if (debtToEquity > 2.5) {
+  } else if (debtToEquity > 2.0) {
     verdict = 'VETOED';
   } else if (!asymmetricRewardCheck || debtToEquity > 1.2) {
     verdict = 'CONDITIONAL_APPROVAL';
   }
 
-  // 3. Score Aggregation (0 - 100)
-  let score = 0;
-  if (wholeShareCapacityCheck) score += 30;
-  if (asymmetricRewardCheck) score += 25;
-  if (lossCappedCheck) score += 20;
-  if (stopLossEnforcedCheck) score += 15;
-  if (liquidityCheck) score += 10;
+  const normalized = normalizeMetrics({
+    symbol: metrics.symbol,
+    companyName: metrics.companyName,
+    currentPrice: metrics.currentPrice,
+    pe: metrics.pe,
+    pb: metrics.pb,
+    debtToEquity,
+    beta: metrics.beta ?? null,
+    drawdown52W: metrics.drawdown52W ?? null,
+    rrRatio: rrMultiple,
+    stopLossPct: tradeParams.stopLossPct,
+    marketCap: metrics.marketCap,
+  });
 
-  if (verdict === 'VETOED') score = Math.min(score, 30);
+  const normTrade = normalizeTradeParams(
+    { symbol: metrics.symbol, rrRatio: rrMultiple, stopLossPct: tradeParams.stopLossPct },
+    {
+      currentPrice,
+      budget,
+      riskTolerance: 'Medium',
+      allocationPct: 1,
+      stopLossPct: tradeParams.stopLossPct,
+      maxWholeShares: recommendedShares,
+      recommendedShares,
+      capitalAllocated: tradeParams.capitalAllocated,
+      unallocatedBuffer: tradeParams.unallocatedBuffer,
+      capitalAllocatedPct: 100,
+      unallocatedBufferPct: 0,
+      plannedStopLossPrice: stopLossPrice,
+      maxPlannedLoss,
+      riskPerShare,
+      isBudgetInsufficient: !wholeShareCapacityCheck,
+      alertMessage: null,
+      steps: [],
+    },
+    normalized
+  );
+
+  const pillar = scoreDownsideRiskPillar(normalized, normTrade);
 
   return {
-    score: Math.min(100, Math.max(0, score)),
+    score: pillar.normalizedScore,
+    pillarScore: pillar.score,
     verdict,
     riskRewardRatio: `1 : ${rrMultiple}`,
     maxCapitalAtRisk: maxPlannedLoss,

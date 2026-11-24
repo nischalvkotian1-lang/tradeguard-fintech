@@ -4,6 +4,8 @@ import type { BuffettAnalysisResult } from '../agents/warrenBuffett';
 import type { MungerAnalysisResult } from '../agents/charlieMunger';
 import type { JonesAnalysisResult, TradeParameters } from '../agents/paulTudorJones';
 
+import type { PillarBreakdown, PillarScore } from '../utils/scoringEngine';
+
 export type {
   GrahamAnalysisResult,
   StockMetrics,
@@ -11,6 +13,8 @@ export type {
   MungerAnalysisResult,
   JonesAnalysisResult,
   TradeParameters,
+  PillarBreakdown,
+  PillarScore,
 };
 
 export type AgentRole =
@@ -260,6 +264,13 @@ export interface CommitteeSynthesis {
   irreconcilableDissent: string[];
   riskControllerSignOff: RiskControllerSignOff;
   finalCommitteeScore: number; // 0 - 100
+  pillarBreakdown?: PillarBreakdown;
+  pillarScores?: {
+    valuation: number;
+    businessQuality: number;
+    debtSolvency: number;
+    downsideRisk: number;
+  };
 }
 
 /**

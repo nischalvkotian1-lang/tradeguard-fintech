@@ -1,48 +1,65 @@
 import { StockMetrics } from './benjaminGraham';
 import { checkBuffettRoe, checkBuffettOperatingMargin } from '../utils/riskMath';
+import {
+  normalizeMetrics,
+  normalizePercentage,
+  scoreBusinessQualityPillar,
+} from '../utils/scoringEngine';
 
 export interface BuffettAnalysisResult {
   agentId: 'buffett';
   agentName: 'Warren Buffett';
-  score: number; // 0 to 100
+  score: number;
+  pillarScore?: number;
   stance: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   moatStrength: 'WIDE' | 'NARROW' | 'NONE';
-  pricingPowerScore: number; // 0 to 100
+  pricingPowerScore: number;
   checklist: {
-    roeCheck: boolean; // ROE >= 15%
-    operatingMarginCheck: boolean; // Sustainable operating margins >= 14%
-    conservativeDebtCheck: boolean; // D/E <= 0.80
-    fcfPositiveCheck: boolean; // Positive free cash generation
-    valuationSanityCheck: boolean; // P/E <= 32 for quality compounders
+    roeCheck: boolean;
+    operatingMarginCheck: boolean;
+    conservativeDebtCheck: boolean;
+    fcfPositiveCheck: boolean;
+    valuationSanityCheck: boolean;
   };
   thesis: string;
   citations: string[];
   redFlags: string[];
 }
 
-/**
- * Deterministic quantitative valuation of Warren Buffett's Economic Moat & Compounding rules.
- */
 export function evaluateBuffettMetrics(
-  metrics: StockMetrics & { roe?: number; operatingMargin?: number }
+  metrics: StockMetrics & { roe?: number | null; operatingMargin?: number | null }
 ): {
   score: number;
+  pillarScore: number;
   moatStrength: BuffettAnalysisResult['moatStrength'];
   pricingPowerScore: number;
   checklist: BuffettAnalysisResult['checklist'];
 } {
   const { pe, debtToEquity } = metrics;
-  const roe = metrics.roe ?? 16.5; // Fallback to estimated ROE if unpopulated
-  const operatingMargin = metrics.operatingMargin ?? 18.0;
+  const normalized = normalizeMetrics({
+    symbol: metrics.symbol,
+    companyName: metrics.companyName,
+    currentPrice: metrics.currentPrice,
+    pe,
+    pb: metrics.pb,
+    roe: metrics.roe ?? null,
+    roce: metrics.roce ?? null,
+    operatingMargin: metrics.operatingMargin ?? null,
+    revenueGrowth: metrics.revenueGrowth ?? null,
+    profitGrowth: metrics.profitGrowth ?? null,
+    debtToEquity,
+    marketCap: metrics.marketCap,
+  });
 
-  // 1. Five Fundamental Buffett Quality & Moat Checks via riskMath
+  const roe = normalizePercentage(metrics.roe) ?? normalized.roe;
+  const operatingMargin = normalizePercentage(metrics.operatingMargin) ?? normalized.operatingMargin;
+
   const roeCheck = checkBuffettRoe(roe);
   const operatingMarginCheck = checkBuffettOperatingMargin(operatingMargin);
   const conservativeDebtCheck = debtToEquity <= 0.8;
-  const fcfPositiveCheck = debtToEquity < 1.2; // proxy for cash-generative stability
-  const valuationSanityCheck = pe > 0 && pe <= 32.0;
+  const fcfPositiveCheck = debtToEquity < 1.2;
+  const valuationSanityCheck = pe > 0 && pe <= 35.0;
 
-  // 2. Moat Strength Assessment
   let moatScore = 0;
   if (roeCheck) moatScore += 40;
   if (operatingMarginCheck) moatScore += 30;
@@ -52,17 +69,11 @@ export function evaluateBuffettMetrics(
     moatScore >= 70 ? 'WIDE' : moatScore >= 40 ? 'NARROW' : 'NONE';
 
   const pricingPowerScore = Math.min(100, Math.round((operatingMargin / 25) * 100));
-
-  // 3. Quantitative Score (0 to 100)
-  let score = 0;
-  if (roeCheck) score += 30;
-  if (operatingMarginCheck) score += 20;
-  if (conservativeDebtCheck) score += 25;
-  if (valuationSanityCheck) score += 15;
-  if (fcfPositiveCheck) score += 10;
+  const pillar = scoreBusinessQualityPillar(normalized);
 
   return {
-    score: Math.min(100, Math.max(0, score)),
+    score: pillar.normalizedScore,
+    pillarScore: pillar.score,
     moatStrength,
     pricingPowerScore,
     checklist: {

@@ -103,6 +103,16 @@ interface FundamentalData {
   totalEquity: number | null;
   debtToEquity: number | null;
   institutionalOwnershipPct: number | null;
+  peRatio?: number | null;
+  pbRatio?: number | null;
+  roe?: number | null;
+  operatingMargin?: number | null;
+  revenueGrowth?: number | null;
+  earningsGrowth?: number | null;
+  dividendYield?: number | null;
+  currentRatio?: number | null;
+  beta?: number | null;
+  fiftyTwoWeekHigh?: number | null;
   source: string;
   timestamp: string;
   notFound?: boolean;
@@ -111,39 +121,38 @@ interface FundamentalData {
 
 type PriceFetchState = 'idle' | 'loading' | 'success' | 'error';
 
-// Built-in fallback dataset: top 30 NSE stocks. Values in rupees (1 Crore = 1e7).
 type CachedFundamental = Omit<FundamentalData, 'symbol' | 'notFound' | 'currentPrice' | 'companyName' | 'timestamp'>;
 const CACHED_FALLBACK: Record<string, CachedFundamental> = {
-  RELIANCE: { marketCap: 2400000000000, netIncome: 90000000000, totalDebt: 300000000000, totalEquity: 600000000000, debtToEquity: 0.50, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
-  TCS: { marketCap: 1700000000000, netIncome: 50000000000, totalDebt: 10000000000, totalEquity: 500000000000, debtToEquity: 0.02, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  HDFCBANK: { marketCap: 1500000000000, netIncome: 70000000000, totalDebt: 200000000000, totalEquity: 2000000000000, debtToEquity: 0.10, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  INFY: { marketCap: 800000000000, netIncome: 30000000000, totalDebt: 5000000000, totalEquity: 700000000000, debtToEquity: 0.01, institutionalOwnershipPct: 60, source: 'Verified Cached Data' },
-  ICICIBANK: { marketCap: 1000000000000, netIncome: 50000000000, totalDebt: 300000000000, totalEquity: 1500000000000, debtToEquity: 0.20, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  HINDUNILVR: { marketCap: 650000000000, netIncome: 10000000000, totalDebt: 10000000000, totalEquity: 300000000000, debtToEquity: 0.03, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  ITC: { marketCap: 600000000000, netIncome: 20000000000, totalDebt: 10000000000, totalEquity: 400000000000, debtToEquity: 0.03, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
-  SBIN: { marketCap: 800000000000, netIncome: 70000000000, totalDebt: 500000000000, totalEquity: 600000000000, debtToEquity: 0.83, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
-  BHARTIARTL: { marketCap: 1200000000000, netIncome: 40000000000, totalDebt: 300000000000, totalEquity: 500000000000, debtToEquity: 0.60, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  KOTAKBANK: { marketCap: 400000000000, netIncome: 50000000000, totalDebt: 100000000000, totalEquity: 800000000000, debtToEquity: 0.12, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  LT: { marketCap: 550000000000, netIncome: 10000000000, totalDebt: 300000000000, totalEquity: 250000000000, debtToEquity: 1.20, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  AXISBANK: { marketCap: 450000000000, netIncome: 25000000000, totalDebt: 200000000000, totalEquity: 700000000000, debtToEquity: 0.29, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  MARUTI: { marketCap: 400000000000, netIncome: 15000000000, totalDebt: 10000000000, totalEquity: 300000000000, debtToEquity: 0.03, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
-  BAJFINANCE: { marketCap: 500000000000, netIncome: 15000000000, totalDebt: 100000000000, totalEquity: 600000000000, debtToEquity: 0.17, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  ASIANPAINT: { marketCap: 350000000000, netIncome: 8000000000, totalDebt: 5000000000, totalEquity: 300000000000, debtToEquity: 0.02, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  TITAN: { marketCap: 350000000000, netIncome: 5000000000, totalDebt: 5000000000, totalEquity: 200000000000, debtToEquity: 0.03, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  TATAMOTORS: { marketCap: 340000000000, netIncome: 30000000000, totalDebt: 300000000000, totalEquity: 180000000000, debtToEquity: 1.67, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  SUNPHARMA: { marketCap: 450000000000, netIncome: 10000000000, totalDebt: 1000000000, totalEquity: 350000000000, debtToEquity: 0.00, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  WIPRO: { marketCap: 300000000000, netIncome: 15000000000, totalDebt: 3000000000, totalEquity: 250000000000, debtToEquity: 0.01, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
-  TATASTEEL: { marketCap: 250000000000, netIncome: 5000000000, totalDebt: 400000000000, totalEquity: 200000000000, debtToEquity: 2.00, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
-  ZOMATO: { marketCap: 320000000000, netIncome: 5000000000, totalDebt: 2000000000, totalEquity: 170000000000, debtToEquity: 0.01, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
-  ADANIENT: { marketCap: 400000000000, netIncome: 5000000000, totalDebt: 200000000000, totalEquity: 200000000000, debtToEquity: 1.00, institutionalOwnershipPct: 45, source: 'Verified Cached Data' },
-  POWERGRID: { marketCap: 300000000000, netIncome: 15000000000, totalDebt: 300000000000, totalEquity: 200000000000, debtToEquity: 1.50, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
-  NTPC: { marketCap: 400000000000, netIncome: 20000000000, totalDebt: 300000000000, totalEquity: 200000000000, debtToEquity: 1.50, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
-  ONGC: { marketCap: 350000000000, netIncome: 40000000000, totalDebt: 100000000000, totalEquity: 300000000000, debtToEquity: 0.33, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
-  COALINDIA: { marketCap: 250000000000, netIncome: 35000000000, totalDebt: 50000000000, totalEquity: 300000000000, debtToEquity: 0.17, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
-  SUZLON: { marketCap: 180000000000, netIncome: 5000000000, totalDebt: 300000000000, totalEquity: 200000000000, debtToEquity: 1.50, institutionalOwnershipPct: 35, source: 'Verified Cached Data' },
-  CUPID: { marketCap: 20000000000, netIncome: 1000000000, totalDebt: 500000000, totalEquity: 15000000000, debtToEquity: 0.03, institutionalOwnershipPct: 25, source: 'Verified Cached Data' },
-  IRCTC: { marketCap: 300000000000, netIncome: 4000000000, totalDebt: 1000000000, totalEquity: 50000000000, debtToEquity: 0.02, institutionalOwnershipPct: 45, source: 'Verified Cached Data' },
-  DMART: { marketCap: 400000000000, netIncome: 15000000000, totalDebt: 5000000000, totalEquity: 250000000000, debtToEquity: 0.02, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  RELIANCE: { marketCap: 19000000000000, netIncome: 760000000000, totalDebt: 3200000000000, totalEquity: 7800000000000, debtToEquity: 0.41, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
+  TCS: { marketCap: 14000000000000, netIncome: 500000000000, totalDebt: 80000000000, totalEquity: 1000000000000, debtToEquity: 0.05, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  HDFCBANK: { marketCap: 12500000000000, netIncome: 680000000000, totalDebt: 1100000000000, totalEquity: 4400000000000, debtToEquity: 0.25, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  INFY: { marketCap: 6800000000000, netIncome: 265000000000, totalDebt: 40000000000, totalEquity: 850000000000, debtToEquity: 0.05, institutionalOwnershipPct: 60, source: 'Verified Cached Data' },
+  ICICIBANK: { marketCap: 8800000000000, netIncome: 480000000000, totalDebt: 600000000000, totalEquity: 2600000000000, debtToEquity: 0.23, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  HINDUNILVR: { marketCap: 5800000000000, netIncome: 110000000000, totalDebt: 20000000000, totalEquity: 460000000000, debtToEquity: 0.04, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  ITC: { marketCap: 5800000000000, netIncome: 215000000000, totalDebt: 25000000000, totalEquity: 760000000000, debtToEquity: 0.03, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
+  SBIN: { marketCap: 7200000000000, netIncome: 680000000000, totalDebt: 3000000000000, totalEquity: 4000000000000, debtToEquity: 0.75, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
+  BHARTIARTL: { marketCap: 9000000000000, netIncome: 180000000000, totalDebt: 1400000000000, totalEquity: 1100000000000, debtToEquity: 1.27, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  KOTAKBANK: { marketCap: 3600000000000, netIncome: 185000000000, totalDebt: 250000000000, totalEquity: 1250000000000, debtToEquity: 0.20, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  LT: { marketCap: 4900000000000, netIncome: 150000000000, totalDebt: 880000000000, totalEquity: 980000000000, debtToEquity: 0.90, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  AXISBANK: { marketCap: 3600000000000, netIncome: 265000000000, totalDebt: 500000000000, totalEquity: 1650000000000, debtToEquity: 0.30, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  MARUTI: { marketCap: 3800000000000, netIncome: 145000000000, totalDebt: 18000000000, totalEquity: 900000000000, debtToEquity: 0.02, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
+  BAJFINANCE: { marketCap: 4400000000000, netIncome: 155000000000, totalDebt: 1500000000000, totalEquity: 820000000000, debtToEquity: 1.83, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  ASIANPAINT: { marketCap: 2800000000000, netIncome: 56000000000, totalDebt: 22000000000, totalEquity: 220000000000, debtToEquity: 0.10, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  TITAN: { marketCap: 3100000000000, netIncome: 41000000000, totalDebt: 28000000000, totalEquity: 140000000000, debtToEquity: 0.20, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  TATAMOTORS: { marketCap: 3400000000000, netIncome: 240000000000, totalDebt: 900000000000, totalEquity: 1050000000000, debtToEquity: 0.85, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  SUNPHARMA: { marketCap: 4300000000000, netIncome: 125000000000, totalDebt: 60000000000, totalEquity: 750000000000, debtToEquity: 0.08, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  WIPRO: { marketCap: 2800000000000, netIncome: 128000000000, totalDebt: 95000000000, totalEquity: 780000000000, debtToEquity: 0.12, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
+  TATASTEEL: { marketCap: 1900000000000, netIncome: 135000000000, totalDebt: 950000000000, totalEquity: 1120000000000, debtToEquity: 0.85, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
+  ZOMATO: { marketCap: 2200000000000, netIncome: 25000000000, totalDebt: 15000000000, totalEquity: 320000000000, debtToEquity: 0.05, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
+  ADANIENT: { marketCap: 3200000000000, netIncome: 46000000000, totalDebt: 850000000000, totalEquity: 460000000000, debtToEquity: 1.85, institutionalOwnershipPct: 45, source: 'Verified Cached Data' },
+  POWERGRID: { marketCap: 2900000000000, netIncome: 170000000000, totalDebt: 1280000000000, totalEquity: 920000000000, debtToEquity: 1.40, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
+  NTPC: { marketCap: 3600000000000, netIncome: 215000000000, totalDebt: 2160000000000, totalEquity: 1600000000000, debtToEquity: 1.35, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
+  ONGC: { marketCap: 3300000000000, netIncome: 440000000000, totalDebt: 1300000000000, totalEquity: 2900000000000, debtToEquity: 0.45, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
+  COALINDIA: { marketCap: 2800000000000, netIncome: 330000000000, totalDebt: 90000000000, totalEquity: 750000000000, debtToEquity: 0.12, institutionalOwnershipPct: 50, source: 'Verified Cached Data' },
+  SUZLON: { marketCap: 850000000000, netIncome: 13000000000, totalDebt: 115000000000, totalEquity: 72000000000, debtToEquity: 1.60, institutionalOwnershipPct: 35, source: 'Verified Cached Data' },
+  CUPID: { marketCap: 22000000000, netIncome: 650000000, totalDebt: 150000000, totalEquity: 3500000000, debtToEquity: 0.04, institutionalOwnershipPct: 25, source: 'Verified Cached Data' },
+  IRCTC: { marketCap: 680000000000, netIncome: 12500000000, totalDebt: 1000000000, totalEquity: 35000000000, debtToEquity: 0.03, institutionalOwnershipPct: 45, source: 'Verified Cached Data' },
+  DMART: { marketCap: 2700000000000, netIncome: 29000000000, totalDebt: 6000000000, totalEquity: 195000000000, debtToEquity: 0.03, institutionalOwnershipPct: 55, source: 'Verified Cached Data' },
 };
 
 function scoreFundamentals(data: Pick<FundamentalData, 'marketCap' | 'netIncome' | 'debtToEquity' | 'institutionalOwnershipPct'> & { symbol?: string }): FundamentalsHealth {
@@ -602,8 +611,20 @@ export default function App() {
     totalEquity: rawFundamentals?.totalEquity ?? cachedMeta?.totalEquity ?? null,
     debtToEquity: sanitizedDE,
     institutionalOwnershipPct: rawFundamentals?.institutionalOwnershipPct ?? cachedMeta?.institutionalOwnershipPct ?? null,
+    peRatio: rawFundamentals?.peRatio,
+    pbRatio: rawFundamentals?.pbRatio,
+    roe: rawFundamentals?.roe,
+    operatingMargin: rawFundamentals?.operatingMargin,
+    revenueGrowth: rawFundamentals?.revenueGrowth,
+    earningsGrowth: rawFundamentals?.earningsGrowth,
+    dividendYield: rawFundamentals?.dividendYield,
+    currentRatio: rawFundamentals?.currentRatio,
+    beta: rawFundamentals?.beta,
+    fiftyTwoWeekHigh: rawFundamentals?.fiftyTwoWeekHigh,
+    rrRatio,
+    stopLossPct,
     source: rawFundamentals?.source ?? priceSource ?? 'Verified Market Feed',
-  }), [sym, liveCompany, price, rawFundamentals, cachedMeta, sanitizedDE, priceSource]);
+  }), [sym, liveCompany, price, rawFundamentals, cachedMeta, sanitizedDE, rrRatio, stopLossPct, priceSource]);
 
   const handleConveneCommittee = useCallback(async () => {
     if (price <= 0 || capital <= 0) return;

@@ -3,6 +3,10 @@ import {
   calculateMarginOfSafety,
   checkGrahamMultiplier,
 } from '../utils/riskMath';
+import {
+  normalizeMetrics,
+  scoreValuationPillar,
+} from '../utils/scoringEngine';
 
 export interface StockMetrics {
   symbol: string;
@@ -17,12 +21,22 @@ export interface StockMetrics {
   dividendYield: number;
   marketCap: number;
   sector: string;
+  peg?: number | null;
+  roe?: number | null;
+  roce?: number | null;
+  operatingMargin?: number | null;
+  revenueGrowth?: number | null;
+  profitGrowth?: number | null;
+  interestCoverage?: number | null;
+  beta?: number | null;
+  drawdown52W?: number | null;
 }
 
 export interface GrahamAnalysisResult {
   agentId: 'graham';
   agentName: 'Benjamin Graham';
-  score: number; // 0 to 100
+  score: number;
+  pillarScore?: number;
   stance: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   grahamNumber: number;
   marginOfSafetyPct: number;
@@ -38,43 +52,47 @@ export interface GrahamAnalysisResult {
   redFlags: string[];
 }
 
-/**
- * Deterministic quantitative valuation of Benjamin Graham's rules.
- */
 export function evaluateGrahamMetrics(metrics: StockMetrics): {
   score: number;
+  pillarScore: number;
   grahamNumber: number;
   marginOfSafetyPct: number;
   checklist: GrahamAnalysisResult['checklist'];
 } {
   const { currentPrice, pe, pb, eps, bookValue, debtToEquity, currentRatio } = metrics;
 
-  // Graham Number Formula via riskMath: sqrt(22.5 * max(0, EPS) * max(0, BVPS))
   const grahamNumber = calculateGrahamNumber(eps, bookValue);
-
-  // Margin of Safety % vs Current Market Price via riskMath
   const marginOfSafetyPct = calculateMarginOfSafety(currentPrice, grahamNumber);
 
-  // 5 Fundamental Graham Checklist Rules
-  const peCheck = pe > 0 && pe <= 20;
-  const pbCheck = pb > 0 && pb <= 2.5;
+  const peCheck = pe > 0 && pe <= 25;
+  const pbCheck = pb > 0 && pb <= 3.5;
   const grahamMultiplierCheck = checkGrahamMultiplier(pe, pb);
   const debtCheck = debtToEquity <= 1.0;
   const liquidityCheck = (currentRatio || 1.5) >= 1.2;
 
-  // Score Aggregation (0 - 100)
-  let score = 0;
-  if (grahamMultiplierCheck) score += 30;
-  else if (peCheck) score += 15;
+  const normalized = normalizeMetrics({
+    symbol: metrics.symbol,
+    companyName: metrics.companyName,
+    currentPrice,
+    pe,
+    pb,
+    peg: metrics.peg,
+    roe: metrics.roe,
+    roce: metrics.roce,
+    operatingMargin: metrics.operatingMargin,
+    revenueGrowth: metrics.revenueGrowth,
+    profitGrowth: metrics.profitGrowth,
+    dividendYield: metrics.dividendYield,
+    debtToEquity,
+    currentRatio,
+    marketCap: metrics.marketCap,
+  });
 
-  if (marginOfSafetyPct > 0) score += 25;
-  else if (marginOfSafetyPct > -20) score += 10;
-
-  if (debtCheck) score += 25;
-  if (liquidityCheck) score += 20;
+  const pillar = scoreValuationPillar(normalized);
 
   return {
-    score: Math.min(100, Math.max(0, score)),
+    score: pillar.normalizedScore,
+    pillarScore: pillar.score,
     grahamNumber,
     marginOfSafetyPct,
     checklist: {

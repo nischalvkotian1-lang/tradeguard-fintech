@@ -17,6 +17,16 @@ interface FundamentalData {
   totalEquity: number | null;
   debtToEquity: number | null;
   institutionalOwnershipPct: number | null;
+  peRatio: number | null;
+  pbRatio: number | null;
+  roe: number | null;
+  operatingMargin: number | null;
+  revenueGrowth: number | null;
+  earningsGrowth: number | null;
+  dividendYield: number | null;
+  currentRatio: number | null;
+  beta: number | null;
+  fiftyTwoWeekHigh: number | null;
   source: string;
   timestamp: string;
   notFound?: boolean;
@@ -151,10 +161,10 @@ Deno.serve(async (req: Request) => {
 
     const priceObj = summary?.price ?? {};
     const chartMeta = chart?.meta ?? {};
+    const summaryDetail = summary?.summaryDetail ?? {};
     const financialData = summary?.financialData ?? {};
     const keyStats = summary?.defaultKeyStatistics ?? {};
 
-    // Extract current price and company name
     const currentPrice = num(priceObj?.regularMarketPrice) ?? num(chartMeta?.regularMarketPrice);
     const companyName = priceObj?.shortName ?? priceObj?.longName ?? chartMeta?.symbol ?? symbol;
     const currency = priceObj?.currency ?? chartMeta?.currency ?? "INR";
@@ -165,14 +175,7 @@ Deno.serve(async (req: Request) => {
       if (sh != null) marketCap = currentPrice * sh;
     }
 
-    let netIncome = num(financialData.netIncomeToCommon);
-    if (netIncome == null) {
-      const opMargin = num(financialData.operatingMargins);
-      if (opMargin != null) {
-        netIncome = opMargin > 0 ? 1 : -1;
-      }
-    }
-
+    const netIncome = num(financialData.netIncomeToCommon);
     const totalDebt = num(financialData.totalDebt);
     let totalEquity = num(financialData.totalStockholderEquity);
     if (totalEquity == null && num(keyStats.bookValue) != null) {
@@ -208,6 +211,17 @@ Deno.serve(async (req: Request) => {
       if (heldPct != null) institutionalOwnershipPct = heldPct * 100;
     }
 
+    const peRatio = num(summaryDetail.trailingPE) ?? num(summaryDetail.forwardPE);
+    const pbRatio = num(keyStats.priceToBook);
+    const roe = num(financialData.returnOnEquity);
+    const operatingMargin = num(financialData.operatingMargins) ?? num(financialData.profitMargins);
+    const revenueGrowth = num(financialData.revenueGrowth);
+    const earningsGrowth = num(financialData.earningsGrowth);
+    const dividendYield = num(summaryDetail.dividendYield);
+    const currentRatio = num(financialData.currentRatio);
+    const beta = num(summaryDetail.beta) ?? num(keyStats.beta);
+    const fiftyTwoWeekHigh = num(summaryDetail.fiftyTwoWeekHigh) ?? num(chartMeta.fiftyTwoWeekHigh);
+
     const data: FundamentalData = {
       symbol: resolvedTicker,
       companyName,
@@ -219,6 +233,16 @@ Deno.serve(async (req: Request) => {
       totalEquity,
       debtToEquity,
       institutionalOwnershipPct,
+      peRatio,
+      pbRatio,
+      roe,
+      operatingMargin,
+      revenueGrowth,
+      earningsGrowth,
+      dividendYield,
+      currentRatio,
+      beta,
+      fiftyTwoWeekHigh,
       source: "Yahoo Finance (NSE/BSE)",
       timestamp: new Date().toISOString(),
     };

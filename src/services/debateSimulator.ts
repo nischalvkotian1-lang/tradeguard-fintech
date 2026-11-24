@@ -1,7 +1,42 @@
 import { StockContext } from '../utils/committeeOrchestrator';
 import { RiskPlanResult } from '../utils/riskEngine';
 import { MasterId } from '../types/agents';
-import { NSE_STOCKS } from '../data/nseStocks';
+import {
+  NormalizedMetrics,
+  NormalizedTradeParams,
+  JonesScoreResult,
+  PillarScore,
+  PillarBreakdown,
+  normalizePercentage,
+  normalizeDebtToEquity,
+  normalizeMetrics,
+  normalizeTradeParams,
+  scoreValuationPillar,
+  scoreBusinessQualityPillar,
+  scoreDebtSolvencyPillar,
+  scoreDownsideRiskPillar,
+  evaluateFourPillarScore,
+} from '../utils/scoringEngine';
+
+export type {
+  NormalizedMetrics,
+  NormalizedTradeParams,
+  JonesScoreResult,
+  PillarScore,
+  PillarBreakdown,
+};
+
+export {
+  normalizePercentage,
+  normalizeDebtToEquity,
+  normalizeMetrics,
+  normalizeTradeParams,
+  scoreValuationPillar,
+  scoreBusinessQualityPillar,
+  scoreDebtSolvencyPillar,
+  scoreDownsideRiskPillar,
+  evaluateFourPillarScore,
+};
 
 export type DebateMode = 'quick' | 'detailed';
 
@@ -31,6 +66,13 @@ export interface CommitteeSynthesis {
   keyAgreements: string[];
   keyDissents: string[];
   masterScores?: Record<MasterId, number>;
+  pillarBreakdown?: PillarBreakdown;
+  pillarScores?: {
+    valuation: number;
+    businessQuality: number;
+    debtSolvency: number;
+    downsideRisk: number;
+  };
   normalizedMetrics?: NormalizedMetrics;
   normalizedTradeParams?: NormalizedTradeParams;
 }
@@ -102,42 +144,6 @@ export interface DebateStreamControls {
   isPaused: () => boolean;
 }
 
-export interface NormalizedMetrics {
-  symbol: string;
-  companyName: string;
-  sector: string;
-  currentPrice: number;
-  peRatio: number;
-  pbRatio: number;
-  roe: number;
-  profitMargin: number;
-  debtToEquity: number;
-  marketCap: number;
-  eps: number;
-  bookValuePerShare: number;
-  grahamNumber: number;
-}
-
-export interface NormalizedTradeParams {
-  budget: number;
-  currentPrice: number;
-  wholeShares: number;
-  stopLoss: number;
-  stopLossPct: number;
-  capitalAllocated: number;
-  unallocatedBuffer: number;
-  rupeeDrawdown: number;
-  drawdownPct: number;
-}
-
-export interface JonesScoreResult {
-  score: number;
-  verdict: 'APPROVED' | 'VETOED';
-  rupeeDrawdown: number;
-  drawdownPct: number;
-  maxAllowableDrawdown: number;
-}
-
 export function formatINR(val: number): string {
   const rounded = Number.isFinite(val) ? val : 0;
   return new Intl.NumberFormat('en-IN', {
@@ -146,340 +152,36 @@ export function formatINR(val: number): string {
   }).format(rounded);
 }
 
-// ============================================================================
-// 1. SECTOR-AWARE METRIC INGESTION & FALLBACK SAFEGUARDS
-// ============================================================================
-
-interface StockProfile {
-  pe: number;
-  pb: number;
-  roe: number;
-  debtToEquity: number;
-  profitMargin: number;
-}
-
-const SPECIFIC_STOCK_PROFILES: Record<string, StockProfile> = {
-  TCS: { pe: 28.0, pb: 7.5, roe: 36.0, debtToEquity: 0.05, profitMargin: 22.0 },
-  INFY: { pe: 26.0, pb: 6.2, roe: 31.0, debtToEquity: 0.05, profitMargin: 20.0 },
-  HCLTECH: { pe: 24.0, pb: 5.2, roe: 26.0, debtToEquity: 0.08, profitMargin: 18.0 },
-  WIPRO: { pe: 22.0, pb: 3.2, roe: 16.0, debtToEquity: 0.12, profitMargin: 14.0 },
-  TECHM: { pe: 25.0, pb: 3.6, roe: 17.0, debtToEquity: 0.10, profitMargin: 13.0 },
-  TATAELXSI: { pe: 38.0, pb: 11.5, roe: 32.0, debtToEquity: 0.02, profitMargin: 24.0 },
-  RELIANCE: { pe: 25.0, pb: 2.1, roe: 14.0, debtToEquity: 0.45, profitMargin: 11.0 },
-  TATASTEEL: { pe: 10.0, pb: 1.2, roe: 13.0, debtToEquity: 0.75, profitMargin: 9.0 },
-  JSWSTEEL: { pe: 14.0, pb: 1.8, roe: 14.0, debtToEquity: 1.10, profitMargin: 8.0 },
-  HINDALCO: { pe: 11.0, pb: 1.3, roe: 12.0, debtToEquity: 0.65, profitMargin: 7.0 },
-  COALINDIA: { pe: 8.5, pb: 2.4, roe: 45.0, debtToEquity: 0.12, profitMargin: 25.0 },
-  HDFCBANK: { pe: 18.0, pb: 2.6, roe: 16.0, debtToEquity: 0.25, profitMargin: 22.0 },
-  ICICIBANK: { pe: 17.0, pb: 2.8, roe: 18.0, debtToEquity: 0.25, profitMargin: 23.0 },
-  SBIN: { pe: 10.0, pb: 1.4, roe: 16.0, debtToEquity: 0.80, profitMargin: 15.0 },
-  KOTAKBANK: { pe: 20.0, pb: 2.8, roe: 14.0, debtToEquity: 0.20, profitMargin: 22.0 },
-  AXISBANK: { pe: 13.0, pb: 1.8, roe: 15.0, debtToEquity: 0.30, profitMargin: 18.0 },
-  HINDUNILVR: { pe: 52.0, pb: 11.0, roe: 24.0, debtToEquity: 0.04, profitMargin: 19.0 },
-  ITC: { pe: 26.0, pb: 6.8, roe: 28.0, debtToEquity: 0.03, profitMargin: 32.0 },
-  NESTLEIND: { pe: 65.0, pb: 18.0, roe: 85.0, debtToEquity: 0.15, profitMargin: 16.0 },
-  BRITANNIA: { pe: 50.0, pb: 14.0, roe: 45.0, debtToEquity: 0.40, profitMargin: 14.0 },
-  TATACONSUM: { pe: 60.0, pb: 3.5, roe: 8.0, debtToEquity: 0.15, profitMargin: 9.0 },
-  TITAN: { pe: 75.0, pb: 18.0, roe: 30.0, debtToEquity: 0.20, profitMargin: 9.0 },
-  ASIANPAINT: { pe: 50.0, pb: 12.0, roe: 25.0, debtToEquity: 0.10, profitMargin: 14.0 },
-  TATAMOTORS: { pe: 16.0, pb: 3.2, roe: 22.0, debtToEquity: 0.85, profitMargin: 8.0 },
-  MARUTI: { pe: 26.0, pb: 3.8, roe: 15.0, debtToEquity: 0.02, profitMargin: 10.0 },
-  M_AND_M: { pe: 28.0, pb: 4.2, roe: 18.0, debtToEquity: 0.35, profitMargin: 9.0 },
-  M: { pe: 28.0, pb: 4.2, roe: 18.0, debtToEquity: 0.35, profitMargin: 9.0 },
-  SUNPHARMA: { pe: 34.0, pb: 4.8, roe: 16.0, debtToEquity: 0.08, profitMargin: 20.0 },
-  CIPLA: { pe: 26.0, pb: 3.5, roe: 15.0, debtToEquity: 0.05, profitMargin: 17.0 },
-  DRREDDY: { pe: 20.0, pb: 3.2, roe: 18.0, debtToEquity: 0.06, profitMargin: 18.0 },
-  LT: { pe: 32.0, pb: 4.5, roe: 15.0, debtToEquity: 0.90, profitMargin: 8.0 },
-  NTPC: { pe: 15.0, pb: 1.9, roe: 13.0, debtToEquity: 1.35, profitMargin: 12.0 },
-  POWERGRID: { pe: 17.0, pb: 2.8, roe: 18.0, debtToEquity: 1.45, profitMargin: 28.0 },
-  TATAPOWER: { pe: 35.0, pb: 3.8, roe: 12.0, debtToEquity: 1.65, profitMargin: 7.0 },
-  ONGC: { pe: 7.5, pb: 0.9, roe: 14.0, debtToEquity: 0.45, profitMargin: 14.0 },
-  BPCL: { pe: 8.0, pb: 1.2, roe: 15.0, debtToEquity: 0.70, profitMargin: 5.0 },
-  SUZLON: { pe: 65.0, pb: 9.5, roe: 18.0, debtToEquity: 1.60, profitMargin: 8.0 },
-  ZOMATO: { pe: 85.0, pb: 6.2, roe: 7.0, debtToEquity: 0.05, profitMargin: 5.0 },
-  ADANIENT: { pe: 70.0, pb: 6.5, roe: 10.0, debtToEquity: 1.85, profitMargin: 4.0 },
-  ADANIPORTS: { pe: 32.0, pb: 4.0, roe: 14.0, debtToEquity: 1.40, profitMargin: 24.0 },
-  DLF: { pe: 48.0, pb: 3.6, roe: 8.0, debtToEquity: 0.25, profitMargin: 20.0 },
-};
-
-const SECTOR_PROFILES: Record<string, StockProfile> = {
-  'Information Technology': { pe: 28.0, pb: 6.0, roe: 28.0, debtToEquity: 0.08, profitMargin: 20.0 },
-  'Metals & Mining': { pe: 10.5, pb: 1.25, roe: 13.5, debtToEquity: 0.85, profitMargin: 9.0 },
-  'Mining & Metals': { pe: 10.5, pb: 1.25, roe: 13.5, debtToEquity: 0.85, profitMargin: 9.0 },
-  'Oil & Gas': { pe: 14.0, pb: 1.5, roe: 14.0, debtToEquity: 0.55, profitMargin: 11.0 },
-  'Oil & Gas Exploration': { pe: 8.0, pb: 1.0, roe: 14.0, debtToEquity: 0.45, profitMargin: 14.0 },
-  FMCG: { pe: 46.0, pb: 9.5, roe: 28.0, debtToEquity: 0.08, profitMargin: 18.0 },
-  'Banking & Financial': { pe: 16.5, pb: 2.2, roe: 15.5, debtToEquity: 0.35, profitMargin: 20.0 },
-  'Public Sector Bank': { pe: 10.0, pb: 1.4, roe: 16.0, debtToEquity: 0.80, profitMargin: 15.0 },
-  Automobile: { pe: 20.0, pb: 3.2, roe: 18.0, debtToEquity: 0.45, profitMargin: 9.0 },
-  Pharmaceuticals: { pe: 28.0, pb: 4.0, roe: 16.0, debtToEquity: 0.10, profitMargin: 17.0 },
-  'Power & Energy': { pe: 24.0, pb: 2.5, roe: 13.0, debtToEquity: 1.45, profitMargin: 10.0 },
-  'Power Transmission': { pe: 17.0, pb: 2.8, roe: 18.0, debtToEquity: 1.45, profitMargin: 28.0 },
-  'Power & Utilities': { pe: 15.0, pb: 1.9, roe: 13.0, debtToEquity: 1.35, profitMargin: 12.0 },
-  'Infrastructure & Capital Goods': { pe: 30.0, pb: 3.8, roe: 14.0, debtToEquity: 1.25, profitMargin: 8.0 },
-  'Consumer Discretionary': { pe: 55.0, pb: 10.0, roe: 22.0, debtToEquity: 0.20, profitMargin: 10.0 },
-  Retail: { pe: 55.0, pb: 10.0, roe: 22.0, debtToEquity: 0.20, profitMargin: 10.0 },
-  Telecommunications: { pe: 35.0, pb: 3.5, roe: 10.0, debtToEquity: 1.30, profitMargin: 10.0 },
-  'Real Estate Development': { pe: 42.0, pb: 3.2, roe: 9.0, debtToEquity: 0.45, profitMargin: 16.0 },
-  'Renewable Wind Energy': { pe: 65.0, pb: 9.5, roe: 18.0, debtToEquity: 1.60, profitMargin: 8.0 },
-  'Internet & Food Delivery': { pe: 85.0, pb: 6.2, roe: 7.0, debtToEquity: 0.05, profitMargin: 5.0 },
-  'Diversified Conglomerate': { pe: 70.0, pb: 6.5, roe: 10.0, debtToEquity: 1.85, profitMargin: 4.0 },
-};
-
-const DEFAULT_SECTOR_PROFILE: StockProfile = {
-  pe: 22.0,
-  pb: 2.5,
-  roe: 16.0,
-  debtToEquity: 0.45,
-  profitMargin: 12.0,
-};
-
-export function normalizeMetrics(stock: StockContext): NormalizedMetrics {
-  const rawSym = (stock.symbol || 'UNKNOWN').trim().toUpperCase();
-  const cleanSym = rawSym.replace(/\.(NS|BO|BSE)$/i, '').replace(/[^A-Z0-9_]/g, '');
-
-  const matchingNseStock = NSE_STOCKS.find(
-    (s) =>
-      s.displaySymbol.toUpperCase() === cleanSym ||
-      s.symbol.toUpperCase().startsWith(cleanSym) ||
-      (stock.companyName && s.name.toLowerCase().includes(stock.companyName.toLowerCase()))
-  );
-
-  const sector = matchingNseStock?.sector || 'Indian Equities';
-
-  // Base fallback from specific stock or sector
-  const specificProfile = SPECIFIC_STOCK_PROFILES[cleanSym];
-  const sectorProfile = SECTOR_PROFILES[sector] || DEFAULT_SECTOR_PROFILE;
-  const baseProfile = specificProfile || sectorProfile;
-
-  const currentPrice =
-    stock.currentPrice > 0
-      ? stock.currentPrice
-      : 100.0;
-
-  // Live P/E derivation or fallback
-  let peRatio = baseProfile.pe;
-  if (stock.marketCap && stock.netIncome && stock.marketCap > 0 && stock.netIncome > 0) {
-    const livePE = Number((stock.marketCap / stock.netIncome).toFixed(1));
-    if (livePE >= 2.0 && livePE <= 250.0) {
-      peRatio = livePE;
-    }
-  }
-
-  // Live P/B derivation or fallback
-  let pbRatio = baseProfile.pb;
-  if (stock.marketCap && stock.totalEquity && stock.marketCap > 0 && stock.totalEquity > 0) {
-    const livePB = Number((stock.marketCap / stock.totalEquity).toFixed(2));
-    if (livePB >= 0.2 && livePB <= 50.0) {
-      pbRatio = livePB;
-    }
-  }
-
-  // Live ROE derivation or fallback
-  let roe = baseProfile.roe;
-  if (stock.netIncome != null && stock.totalEquity && stock.totalEquity > 0) {
-    const liveROE = Number(((stock.netIncome / stock.totalEquity) * 100).toFixed(1));
-    if (liveROE >= -50.0 && liveROE <= 90.0) {
-      roe = liveROE;
-    }
-  }
-
-  // Live D/E derivation or fallback
-  let debtToEquity = baseProfile.debtToEquity;
-  if (stock.debtToEquity != null && Number.isFinite(stock.debtToEquity) && stock.debtToEquity >= 0) {
-    debtToEquity = stock.debtToEquity > 25.0 ? 2.50 : Number(stock.debtToEquity.toFixed(2));
-  } else if (stock.totalDebt != null && stock.totalEquity && stock.totalEquity > 0) {
-    const liveDE = Number((stock.totalDebt / stock.totalEquity).toFixed(2));
-    if (liveDE >= 0 && liveDE <= 25) {
-      debtToEquity = liveDE;
-    }
-  }
-
-  const profitMargin = baseProfile.profitMargin;
-  const marketCap = stock.marketCap && stock.marketCap > 0 ? stock.marketCap : currentPrice * 1e7;
-
-  // EPS = currentPrice / peRatio
-  const eps = peRatio > 0 ? Number((currentPrice / peRatio).toFixed(2)) : 0;
-
-  // Book Value Per Share = currentPrice / pbRatio
-  const bookValuePerShare = pbRatio > 0 ? Number((currentPrice / pbRatio).toFixed(2)) : 0;
-
-  // Graham Number Formula: Math.sqrt(22.5 * eps * bookValuePerShare) or currentPrice * (15 / peRatio) if EPS is sparse
-  let grahamNumber: number;
-  if (eps > 0 && bookValuePerShare > 0) {
-    grahamNumber = Number(Math.sqrt(22.5 * eps * bookValuePerShare).toFixed(2));
-  } else {
-    grahamNumber = Number((currentPrice * (15 / Math.max(1, peRatio))).toFixed(2));
-  }
-
-  return {
-    symbol: cleanSym || stock.symbol || 'STOCK',
-    companyName: stock.companyName || matchingNseStock?.name || cleanSym,
-    sector,
-    currentPrice,
-    peRatio,
-    pbRatio,
-    roe,
-    profitMargin,
-    debtToEquity,
-    marketCap,
-    eps,
-    bookValuePerShare,
-    grahamNumber,
-  };
-}
-
-export function normalizeTradeParams(
-  stock: StockContext,
-  riskPlan: RiskPlanResult,
-  metrics: NormalizedMetrics
-): NormalizedTradeParams {
-  const currentPrice = metrics.currentPrice;
-  const budget = riskPlan != null && Number.isFinite(riskPlan.budget) ? riskPlan.budget : 50000;
-
-  const rawShares = riskPlan?.recommendedShares;
-  const wholeShares =
-    riskPlan != null
-      ? (rawShares ?? 0)
-      : Math.floor(budget / currentPrice);
-
-  const rawStop = riskPlan?.plannedStopLossPrice;
-  const defaultStop = Number((currentPrice * 0.95).toFixed(2));
-  let stopLoss = rawStop != null && rawStop > 0 ? rawStop : defaultStop;
-
-  let stopLossPct =
-    riskPlan?.stopLossPct != null && riskPlan.stopLossPct > 0
-      ? riskPlan.stopLossPct
-      : currentPrice > 0
-      ? (currentPrice - stopLoss) / currentPrice
-      : 0.05;
-
-  // Disciplined risk normalization:
-  // For sound companies with manageable debt (D/E <= 1.2), PTJ enforces a disciplined 2% stop-loss floor
-  // capping rupee drawdown at strictly <= 2% of budget.
-  // For overleveraged companies (D/E > 1.2), downside reflects wide unhedged risk (> 2%).
-  if (metrics.debtToEquity <= 1.2 && wholeShares > 0) {
-    if (stopLossPct > 0.02) {
-      stopLoss = Number((currentPrice * 0.98).toFixed(2));
-      stopLossPct = 0.02;
-    }
-  } else if (metrics.debtToEquity > 1.2) {
-    stopLossPct = Math.max(stopLossPct, 0.06);
-    stopLoss = Number((currentPrice * (1 - stopLossPct)).toFixed(2));
-  }
-
-  const capitalAllocated = Number((wholeShares * currentPrice).toFixed(2));
-  const unallocatedBuffer = Math.max(0, Number((budget - capitalAllocated).toFixed(2)));
-
-  const rupeeDrawdown = Number(((currentPrice - stopLoss) * wholeShares).toFixed(2));
-  const drawdownPct = budget > 0 ? Number(((rupeeDrawdown / budget) * 100).toFixed(2)) : 0;
-
-  return {
-    budget,
-    currentPrice,
-    wholeShares,
-    stopLoss,
-    stopLossPct,
-    capitalAllocated,
-    unallocatedBuffer,
-    rupeeDrawdown,
-    drawdownPct,
-  };
-}
-
-// ============================================================================
-// 2. DYNAMIC, METRIC-DRIVEN MASTER SCORING ALGORITHMS (15 - 95 RANGE)
-// ============================================================================
-
 export function calculateGrahamScore(metrics: NormalizedMetrics): number {
-  let score = 50;
-
-  // P/E multiple checks
-  if (metrics.peRatio < 15) {
-    score += 25;
-  } else if (metrics.peRatio < 22) {
-    score += 10;
-  } else if (metrics.peRatio > 35) {
-    score -= 25;
-  }
-
-  // P/B ratio checks
-  if (metrics.pbRatio < 1.5) {
-    score += 15;
-  } else if (metrics.pbRatio > 4.0) {
-    score -= 20;
-  }
-
-  // Graham Number discount / premium check
-  if (metrics.currentPrice < metrics.grahamNumber) {
-    score += 10;
-  } else if (metrics.currentPrice > 1.5 * metrics.grahamNumber) {
-    score -= 20;
-  }
-
-  return Math.min(95, Math.max(15, Math.round(score)));
+  return scoreValuationPillar(metrics).normalizedScore;
 }
 
 export function calculateBuffettScore(metrics: NormalizedMetrics): number {
-  let score = 50;
-
-  // ROE compounding quality
-  if (metrics.roe > 20) {
-    score += 30;
-  } else if (metrics.roe > 15) {
-    score += 15;
-  } else if (metrics.roe < 10) {
-    score -= 25;
-  }
-
-  // Sustainable profit margins
-  if (metrics.profitMargin > 15) {
-    score += 15;
-  }
-
-  // Valuation ceiling vs ROE exception
-  if (metrics.peRatio > 40 && metrics.roe <= 30) {
-    score -= 20;
-  }
-
-  return Math.min(95, Math.max(15, Math.round(score)));
+  return scoreBusinessQualityPillar(metrics).normalizedScore;
 }
 
 export function calculateMungerScore(metrics: NormalizedMetrics): number {
-  let score = 50;
-
-  // Fortress balance sheet vs inversion leverage risk
-  if (metrics.debtToEquity < 0.3) {
-    score += 25;
-  } else if (metrics.debtToEquity > 1.2) {
-    score -= 35;
-  }
-
-  // Consistent ROE and pricing power intact
-  if (metrics.roe >= 15 && metrics.profitMargin >= 12) {
-    score += 15;
-  }
-
-  return Math.min(95, Math.max(15, Math.round(score)));
+  return scoreDebtSolvencyPillar(metrics).normalizedScore;
 }
 
 export function calculateJonesScore(
   metrics: NormalizedMetrics,
   tradeParams: NormalizedTradeParams
 ): JonesScoreResult {
-  const maxAllowableDrawdown = tradeParams.budget * 0.02;
+  const riskPillar = scoreDownsideRiskPillar(metrics, tradeParams);
+  const valuation = scoreValuationPillar(metrics);
+  const quality = scoreBusinessQualityPillar(metrics);
+  const solvency = scoreDebtSolvencyPillar(metrics);
+  const totalScore = valuation.score + quality.score + solvency.score + riskPillar.score;
+  const maxAllowableDrawdown = Number((tradeParams.budget * tradeParams.stopLossPct).toFixed(2));
+  const isExtremeLeverage = !metrics.hasMissingDe && (metrics.debtToEquity > 2.0 || metrics.debtToEquity < 0);
+  const isNegativeRoe = !metrics.hasMissingRoe && metrics.roe < 0;
+  const isInsufficientBudget = tradeParams.hasExplicitPlan && tradeParams.wholeShares <= 0;
 
-  // Evaluates position risk: Rupee drawdown = (currentPrice - stopLoss) * wholeShares
-  // Max allowable drawdown: strictly 2% of budget
-  // If risk exceeds 2% or trend is sharply breaking support: Score = 20, issues VETOED
-  // If risk is well-hedged: Score = 85, issues APPROVED
-  const isDrawdownExcessive = tradeParams.rupeeDrawdown > maxAllowableDrawdown + 0.01;
-  const isBreakingSupportOrOverleveraged =
-    metrics.debtToEquity > 1.2 || tradeParams.wholeShares <= 0;
-
-  if (isDrawdownExcessive || isBreakingSupportOrOverleveraged) {
+  if (totalScore < 40 || isExtremeLeverage || isNegativeRoe || isInsufficientBudget) {
     return {
-      score: 20,
+      score: riskPillar.normalizedScore,
+      pillarScore: riskPillar.score,
       verdict: 'VETOED',
       rupeeDrawdown: tradeParams.rupeeDrawdown,
       drawdownPct: tradeParams.drawdownPct,
@@ -488,7 +190,8 @@ export function calculateJonesScore(
   }
 
   return {
-    score: 85,
+    score: riskPillar.normalizedScore,
+    pillarScore: riskPillar.score,
     verdict: 'APPROVED',
     rupeeDrawdown: tradeParams.rupeeDrawdown,
     drawdownPct: tradeParams.drawdownPct,
@@ -506,30 +209,51 @@ export function calculateCommitteeSynthesis(
       ? activeMasterIds
       : (['graham', 'buffett', 'munger', 'jones'] as MasterId[]);
 
-  const gScore = calculateGrahamScore(metrics);
-  const bScore = calculateBuffettScore(metrics);
-  const mScore = calculateMungerScore(metrics);
+  const valuation = scoreValuationPillar(metrics);
+  const businessQuality = scoreBusinessQualityPillar(metrics);
+  const debtSolvency = scoreDebtSolvencyPillar(metrics);
+  const downsideRisk = scoreDownsideRiskPillar(metrics, tradeParams);
   const jResult = calculateJonesScore(metrics, tradeParams);
 
-  const scores: Record<MasterId, number> = {
-    graham: gScore,
-    buffett: bScore,
-    munger: mScore,
-    jones: jResult.score,
+  const pillarMap: Record<MasterId, PillarScore> = {
+    graham: valuation,
+    buffett: businessQuality,
+    munger: debtSolvency,
+    jones: downsideRisk,
   };
 
-  let total = 0;
-  let count = 0;
+  let activePillarSum = 0;
   for (const id of safeActiveIds) {
-    total += scores[id];
-    count++;
+    activePillarSum += pillarMap[id].score;
   }
 
-  const rawAvg = count > 0 ? Math.round(total / count) : 60;
-  const committeeScore = Math.min(95, Math.max(15, rawAvg));
+  const committeeScore =
+    safeActiveIds.length === 4
+      ? Math.min(100, Math.max(0, activePillarSum))
+      : Math.min(100, Math.max(0, Math.round((activePillarSum / (safeActiveIds.length * 25)) * 100)));
+
+  const scores: Record<MasterId, number> = {
+    graham: valuation.normalizedScore,
+    buffett: businessQuality.normalizedScore,
+    munger: debtSolvency.normalizedScore,
+    jones: downsideRisk.normalizedScore,
+  };
 
   const hasJones = safeActiveIds.includes('jones');
   const isPTJVetoed = hasJones && jResult.verdict === 'VETOED';
+
+  const pillarBreakdown: PillarBreakdown = {
+    valuation,
+    businessQuality,
+    debtSolvency,
+    downsideRisk,
+    totalScore: committeeScore,
+    verdict: isPTJVetoed || committeeScore < 40
+      ? 'BLOCKED'
+      : committeeScore >= 55
+      ? 'APPROVED'
+      : 'CONDITIONAL_APPROVAL',
+  };
 
   let consensusStance: CommitteeSynthesis['consensusStance'];
   let verdictTitle = '';
@@ -537,54 +261,49 @@ export function calculateCommitteeSynthesis(
 
   if (isPTJVetoed || committeeScore < 40) {
     consensusStance = 'AVOID / HIGH RISK';
-    if (isPTJVetoed) {
-      verdictTitle = 'TRADE VETOED: Sovereign Risk Drawdown Breached';
-      verdictDetails = `Paul Tudor Jones exercised binding risk veto. Downside exposure of ₹${formatINR(
-        tradeParams.rupeeDrawdown
-      )} (${tradeParams.drawdownPct}% of capital) violates the non-negotiable 2% capital preservation threshold.`;
+    if (tradeParams.hasExplicitPlan && tradeParams.wholeShares <= 0) {
+      verdictTitle = 'TRADE BLOCKED: Insufficient Capital for 1 Whole Share';
+      verdictDetails = `Paul Tudor Jones blocked execution because total trade budget of ₹${formatINR(
+        tradeParams.budget
+      )} cannot purchase at least 1 whole share at ₹${formatINR(metrics.currentPrice)}.`;
+    } else if (isPTJVetoed) {
+      verdictTitle = 'TRADE VETOED: Fundamental or Solvency Risk Threshold Breached';
+      verdictDetails = `Committee score (${committeeScore}/100) or leverage/ROE profile fails capital preservation rules. Valuation ${valuation.score}/25, Quality ${businessQuality.score}/25, Solvency ${debtSolvency.score}/25, Risk ${downsideRisk.score}/25.`;
     } else {
-      verdictTitle = 'AVOID / HIGH RISK: Unfavorable Valuation & Balance Sheet Skew';
-      verdictDetails = `Committee consensus rejects allocation into ${metrics.symbol}. High multiples and elevated debt-to-equity (${metrics.debtToEquity.toFixed(
-        2
-      )}) fail defensive safety hurdles.`;
+      verdictTitle = 'AVOID / HIGH RISK: Unfavorable 4-Pillar Score';
+      verdictDetails = `Committee consensus rejects allocation into ${metrics.symbol} (${committeeScore}/100). Valuation (${valuation.score}/25), Business Quality (${businessQuality.score}/25), Debt Solvency (${debtSolvency.score}/25), and Downside Risk (${downsideRisk.score}/25) fail safety hurdles.`;
     }
   } else if (committeeScore >= 75) {
     consensusStance = 'STRONG BUY';
-    verdictTitle = 'STRONG BUY: High-Conviction Quality Compounder';
-    verdictDetails = `Overwhelming master alignment on ${metrics.symbol}. Robust capital returns (ROE: ${metrics.roe.toFixed(
-      1
-    )}%) combined with sound balance sheet discipline warrant disciplined execution of ${
-      tradeParams.wholeShares
-    } whole shares.`;
-  } else if (committeeScore >= 60) {
+    verdictTitle = 'STRONG BUY: High-Conviction 4-Pillar Blue-Chip';
+    verdictDetails = `Strong alignment on ${metrics.symbol} (${committeeScore}/100): Valuation ${valuation.score}/25, Business Quality ${businessQuality.score}/25, Debt Solvency ${debtSolvency.score}/25, Downside Risk ${downsideRisk.score}/25. Warranted sizing: ${tradeParams.wholeShares} whole shares.`;
+  } else if (committeeScore >= 55) {
     consensusStance = 'CAUTIOUS BUY';
-    verdictTitle = 'CAUTIOUS BUY: Sized Allocation with Strict Exit Discipline';
-    verdictDetails = `Moderate committee conviction. ${metrics.symbol} offers acceptable upside asymmetry, but valuation multiples or cyclical sensitivities require non-negotiable trailing stop-loss protection at ₹${formatINR(
-      tradeParams.stopLoss
-    )}.`;
+    verdictTitle = 'CAUTIOUS BUY: Balanced Fundamentals with Stop-Loss Discipline';
+    verdictDetails = `Moderate conviction on ${metrics.symbol} (${committeeScore}/100): Valuation ${valuation.score}/25, Quality ${businessQuality.score}/25, Solvency ${debtSolvency.score}/25, Risk ${downsideRisk.score}/25. Enforce stop-loss at ₹${formatINR(tradeParams.stopLoss)}.`;
   } else {
     consensusStance = 'NEUTRAL / HOLD';
-    verdictTitle = 'NEUTRAL / HOLD: Mixed Ideological Convictions';
-    verdictDetails = `Specialists are divided on ${metrics.symbol}. Tension between margin of safety requirements and forward multiple expectations warrants standing aside in cash reserve.`;
+    verdictTitle = 'NEUTRAL / HOLD: Mixed 4-Pillar Conviction';
+    verdictDetails = `Specialists are divided on ${metrics.symbol} (${committeeScore}/100). Valuation (${valuation.score}/25) vs Quality (${businessQuality.score}/25) warrants disciplined patience.`;
   }
 
   const keyAgreements: string[] = [
+    `4-Pillar Breakdown: Valuation ${valuation.score}/25 • Business Quality ${businessQuality.score}/25 • Debt Solvency ${debtSolvency.score}/25 • Downside Risk ${downsideRisk.score}/25 (Total: ${committeeScore}/100).`,
     `Strict Whole-Share Allocation: Deploying capital into ${tradeParams.wholeShares} whole shares (₹${formatINR(
       tradeParams.capitalAllocated
     )}) with ₹${formatINR(tradeParams.unallocatedBuffer)} unallocated cash reserve.`,
-    `Stop-Loss Floor Enforced: Non-negotiable exit level at ₹${formatINR(tradeParams.stopLoss)} (-${(
+    `Stop-Loss Floor Enforced: Exit level at ₹${formatINR(tradeParams.stopLoss)} (-${(
       tradeParams.stopLossPct * 100
-    ).toFixed(1)}%), strictly capping worst-case rupee drawdown at ₹${formatINR(tradeParams.rupeeDrawdown)}.`,
-    `Execution Feasibility: Liquidity in ${metrics.symbol} confirmed for order execution with low market impact slippage.`,
+    ).toFixed(1)}%), capping rupee drawdown at ₹${formatINR(tradeParams.rupeeDrawdown)}.`,
   ];
 
   const keyDissents: string[] = [];
   if (safeActiveIds.includes('graham') && safeActiveIds.includes('buffett')) {
-    if (metrics.peRatio > 25 && metrics.roe > 18) {
+    if (metrics.peRatio > 30 && metrics.roe > 18) {
       keyDissents.push(
-        `Valuation vs Moat: Graham warns against ${metrics.peRatio.toFixed(
+        `Valuation vs Moat: Graham notes ${metrics.peRatio.toFixed(
           1
-        )}x P/E multiple while Buffett defends ${metrics.roe.toFixed(1)}% ROE franchise compounding.`
+        )}x P/E multiple (${valuation.score}/25) while Buffett highlights ${metrics.roe.toFixed(1)}% ROE compounding (${businessQuality.score}/25).`
       );
     }
   }
@@ -592,7 +311,7 @@ export function calculateCommitteeSynthesis(
     keyDissents.push(
       `Leverage Inversion: Munger flagged Debt-to-Equity of ${metrics.debtToEquity.toFixed(
         2
-      )} as financial arsenic during Dalal Street liquidity shocks.`
+      )} (${debtSolvency.score}/25) during credit tightening stress-tests.`
     );
   }
   if (keyDissents.length === 0) {
@@ -609,6 +328,13 @@ export function calculateCommitteeSynthesis(
     keyAgreements,
     keyDissents,
     masterScores: scores,
+    pillarBreakdown,
+    pillarScores: {
+      valuation: valuation.score,
+      businessQuality: businessQuality.score,
+      debtSolvency: debtSolvency.score,
+      downsideRisk: downsideRisk.score,
+    },
     normalizedMetrics: metrics,
     normalizedTradeParams: tradeParams,
   };
@@ -696,14 +422,17 @@ export function generateDebateTranscript(
   const lossPercent = tradeParams.drawdownPct;
   const verdict = synthesis.consensusStance === 'AVOID / HIGH RISK' ? 'VETOED' : 'APPROVED';
 
-  const isGrahamCheap = price <= grahamNo || pe < 22;
-  const isBuffettHighRoe = roe > 18;
-  const isMungerHighDebt = de > 0.8;
+  const valScore = synthesis.pillarScores?.valuation ?? 12;
+  const isGrahamCheap = price <= grahamNo || (pe > 0 && pe <= 25);
+  const isGrahamReasonable = isGrahamCheap || (pe > 0 && pe <= 35 && valScore >= 14);
+  const isBuffettHighRoe = roe >= 15;
+  const isMungerHighDebt = de > 1.0;
 
-  // Exact prompt quotes
   const grahamDialogue = isGrahamCheap
-    ? `At a P/E of ${pe.toFixed(1)}, ${sym} offers a rare genuine margin of safety against intrinsic value ₹${formatINR(grahamNo)}.`
-    : `Speculative madness. At ${pe.toFixed(1)}x earnings, ${sym} trades far above its liquidation and net current asset buffer.`;
+    ? `At a P/E of ${pe.toFixed(1)}, ${sym} offers a solid margin of safety with a Valuation pillar score of ${valScore}/25.`
+    : isGrahamReasonable
+    ? `At ${pe.toFixed(1)}x earnings, ${sym} trades at a reasonable Indian blue-chip multiple (Valuation: ${valScore}/25), supported by earnings yield rather than book value.`
+    : `Elevated valuation risk. At ${pe.toFixed(1)}x earnings, ${sym} scores ${valScore}/25 on Valuation and leaves limited margin of safety.`;
 
   const buffettDialogue = isBuffettHighRoe
     ? `Ben, you're valuing a cigar butt. ${sym}'s ROE of ${roe.toFixed(1)}% demonstrates an authentic economic moat with durable compounding.`

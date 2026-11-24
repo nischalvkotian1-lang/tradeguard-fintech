@@ -278,6 +278,7 @@ export const AgentCommitteeCard: React.FC<AgentCommitteeCardProps> = ({
       `• Active Masters: ${activeMasterIds.map((id) => COMMITTEE_MASTERS.find((m) => m.id === id)?.name).join(', ')}`,
       `• Verdict: ${jResult.verdict}`,
       `• Consensus Stance: ${dynamicSynthesis.consensusStance} (Score: ${dynamicSynthesis.committeeScore}/100)`,
+      `• 4-Pillar Breakdown: Valuation ${dynamicSynthesis.pillarScores?.valuation ?? 0}/25 | Business Quality ${dynamicSynthesis.pillarScores?.businessQuality ?? 0}/25 | Debt Solvency ${dynamicSynthesis.pillarScores?.debtSolvency ?? 0}/25 | Downside Risk ${dynamicSynthesis.pillarScores?.downsideRisk ?? 0}/25`,
       `• Enforced Whole Shares: ${normTradeParams.wholeShares} shares`,
       `• Planned Stop-Loss Level: ₹${formatINR(normTradeParams.stopLoss)}`,
       `• Max Capital Loss Capped: ₹${formatINR(normTradeParams.rupeeDrawdown)} (${normTradeParams.drawdownPct}% of capital)`,
@@ -746,7 +747,13 @@ export const AgentCommitteeCard: React.FC<AgentCommitteeCardProps> = ({
       <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
         {COMMITTEE_MASTERS.map((master) => {
           const isSelected = activeMasterIds.includes(master.id);
-          const score = dynamicSynthesis.masterScores?.[master.id] ?? 50;
+          const pillarMap = {
+            graham: { label: 'Valuation', score: dynamicSynthesis.pillarScores?.valuation ?? 0 },
+            buffett: { label: 'Business Quality', score: dynamicSynthesis.pillarScores?.businessQuality ?? 0 },
+            munger: { label: 'Debt Solvency', score: dynamicSynthesis.pillarScores?.debtSolvency ?? 0 },
+            jones: { label: 'Downside Risk', score: dynamicSynthesis.pillarScores?.downsideRisk ?? 0 },
+          };
+          const pillarInfo = pillarMap[master.id];
 
           return (
             <button
@@ -763,7 +770,6 @@ export const AgentCommitteeCard: React.FC<AgentCommitteeCardProps> = ({
                   : 'bg-navy-950/40 border-white/5 hover:bg-navy-900/40 hover:border-white/20'
               } ${isRunning ? 'cursor-not-allowed opacity-70' : 'cursor-pointer hover:border-white/20'}`}
             >
-              {/* Master Circular Profile Container */}
               <div className="relative mb-2.5">
                 <img
                   src={master.avatarUrl}
@@ -783,7 +789,6 @@ export const AgentCommitteeCard: React.FC<AgentCommitteeCardProps> = ({
                 )}
               </div>
 
-              {/* Master Name, Role & Dynamic Score Badge */}
               <div className="min-w-0 w-full">
                 <div className="flex items-center justify-center gap-1.5">
                   <h4
@@ -794,8 +799,11 @@ export const AgentCommitteeCard: React.FC<AgentCommitteeCardProps> = ({
                     {master.name}
                   </h4>
                   {isSelected && (
-                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.2 rounded bg-white/10 text-cyan-300 border border-white/10">
-                      {score}
+                    <span
+                      data-testid={`pillar-score-${master.id}`}
+                      className="font-mono text-[10px] font-bold px-1.5 py-0.2 rounded bg-white/10 text-cyan-300 border border-white/10"
+                    >
+                      {pillarInfo.score}/25
                     </span>
                   )}
                 </div>
@@ -804,7 +812,7 @@ export const AgentCommitteeCard: React.FC<AgentCommitteeCardProps> = ({
                     isSelected ? master.badgeBg : 'text-slate-500'
                   }`}
                 >
-                  {master.role}
+                  {pillarInfo.label} · {master.role}
                 </span>
                 <p className="text-[10px] text-slate-400 mt-1 line-clamp-1 italic">
                   {master.ideology}
@@ -1060,7 +1068,7 @@ export const AgentCommitteeCard: React.FC<AgentCommitteeCardProps> = ({
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-300">
-                Stage 1: Independent Specialist Perspectives (Dynamic Scoring: 15 to 95)
+                Stage 1: Independent Specialist Perspectives (0–25 per Pillar, Total 0–100)
               </span>
               <span className="text-[11px] text-slate-500">
                 {effectivePerspectives.length} Unbiased Evaluations
@@ -1110,8 +1118,17 @@ export const AgentCommitteeCard: React.FC<AgentCommitteeCardProps> = ({
                             {p.stance}
                           </span>
                           <span className="font-mono text-[10px] text-slate-400">
-                            Score: <span className="font-bold text-white text-xs">{p.confidenceScore}</span>
-                            <span className="text-[9px] text-slate-500">/100</span>
+                            Pillar:{' '}
+                            <span className="font-bold text-white text-xs">
+                              {masterId === 'graham'
+                                ? dynamicSynthesis.pillarScores?.valuation ?? 0
+                                : masterId === 'buffett'
+                                ? dynamicSynthesis.pillarScores?.businessQuality ?? 0
+                                : masterId === 'munger'
+                                ? dynamicSynthesis.pillarScores?.debtSolvency ?? 0
+                                : dynamicSynthesis.pillarScores?.downsideRisk ?? 0}
+                            </span>
+                            <span className="text-[9px] text-slate-500">/25</span>
                           </span>
                         </div>
                       </div>
@@ -1760,6 +1777,30 @@ export const AgentCommitteeCard: React.FC<AgentCommitteeCardProps> = ({
                   <p className="text-xs leading-relaxed text-slate-200 mb-4 font-mono">
                     Cut the philosophy. With a ₹{formatINR(normTradeParams.budget)} budget and {normTradeParams.wholeShares} shares, our downside exposure to stop-loss ₹{formatINR(normTradeParams.stopLoss)} is ₹{formatINR(normTradeParams.rupeeDrawdown)} ({normTradeParams.drawdownPct}% of capital). Verdict: {verdict}.
                   </p>
+
+                  {dynamicSynthesis.pillarBreakdown && (
+                    <div
+                      data-testid="pillar-breakdown-grid"
+                      className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-lg border border-white/10 bg-navy-950/70 p-3 mb-4"
+                    >
+                      {[
+                        dynamicSynthesis.pillarBreakdown.valuation,
+                        dynamicSynthesis.pillarBreakdown.businessQuality,
+                        dynamicSynthesis.pillarBreakdown.debtSolvency,
+                        dynamicSynthesis.pillarBreakdown.downsideRisk,
+                      ].map((pillar) => (
+                        <div key={pillar.id} className="rounded-md border border-white/5 bg-navy-900/70 p-2">
+                          <span className="block text-[9px] uppercase tracking-wider text-slate-400 font-semibold truncate">
+                            {pillar.name}
+                          </span>
+                          <span className="font-mono text-sm font-bold text-cyan-300">
+                            {pillar.score}
+                            <span className="text-[10px] text-slate-500">/25</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Enforced Parameters Grid */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-lg border border-white/10 bg-navy-950/80 p-3.5 mb-4">
