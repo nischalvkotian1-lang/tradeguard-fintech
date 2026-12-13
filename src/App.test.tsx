@@ -236,4 +236,43 @@ describe('TradeGuard App Component Integration Tests', () => {
       });
     });
   });
+
+  describe('7. BehaviorGuard Circuit Breaker Workflow', () => {
+    it('shows clear status when risk <= 2% and activates 50% lock + dual unlock when FOMO spike is simulated', async () => {
+      render(<App />);
+
+      const searchInput = screen.getByLabelText(/search nse stock symbol/i);
+      fireEvent.change(searchInput, { target: { value: 'TCS' } });
+      const stockItem = await screen.findByText(/tata consultancy services/i);
+      fireEvent.click(stockItem);
+
+      const budgetInput = screen.getByLabelText(/trade capital allocation in ₹/i);
+      fireEvent.change(budgetInput, { target: { value: '100000' } });
+
+      const slider = screen.getByLabelText(/stop-loss percentage/i);
+      fireEvent.change(slider, { target: { value: '1.5' } });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('behavior-guard-clear-pill')).toHaveTextContent(
+          /Behavioral Guard: Clear — Discipline Intact/i
+        );
+      });
+
+      const spikeSwitch = screen.getByRole('switch', { name: /Simulate FOMO Spike/i });
+      fireEvent.click(spikeSwitch);
+
+      expect(screen.getByTestId('behavior-guard-active-card')).toBeInTheDocument();
+      expect(screen.getByTestId('position-lock-overlay')).toBeInTheDocument();
+      expect(screen.getByTestId('throttled-shares-value')).toHaveTextContent('12 Shares');
+
+      const checkboxes = screen.getAllByRole('checkbox');
+      fireEvent.click(checkboxes[0]);
+      fireEvent.click(checkboxes[1]);
+
+      expect(screen.queryByTestId('position-lock-overlay')).not.toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /Reveal Original Full Quantity/i })
+      ).toBeInTheDocument();
+    });
+  });
 });

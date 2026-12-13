@@ -184,5 +184,99 @@ describe('TradeGuard Tip-to-Trap Scam Analyzer', () => {
       expect(analysis.trapLevel).toBe('LOW RISK');
       expect(analysis.fourPillarScore).toBeGreaterThanOrEqual(80);
     });
+
+    it('falls back to an available flash model from v1beta/models when primary model returns 404', async () => {
+      const fetchMock = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              error: { code: 404, message: 'models/gemini-2.5-flash is not found for API version v1beta' },
+            }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          )
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              models: [
+                {
+                  name: 'models/gemini-2.0-flash',
+                  supportedGenerationMethods: ['generateContent'],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          ticker: 'TCS',
+                          companyName: 'Tata Consultancy Services Ltd',
+                          claimedTargetPrice: 4300,
+                          claimedTimeframe: '12 months',
+                          urgencyPhrases: [],
+                          extractedText: 'TCS target ₹4300',
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const file = new File(['pngbytes'], 'tcs-tip.png', { type: 'image/png' });
+      const outcome = await extractTipFromImage(file, 'test-key');
+
+      expect(outcome.ok).toBe(true);
+      expect(outcome.extracted?.ticker).toBe('TCS');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=test-key'
+      );
+      expect(fetchMock.mock.calls[1][0]).toBe(
+        'https://generativelanguage.googleapis.com/v1beta/models?key=test-key'
+      );
+      expect(fetchMock.mock.calls[2][0]).toBe(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=test-key'
+      );
+      expect(errorSpy).toHaveBeenCalled();
+    });
+
+    it('logs full error JSON and surfaces error.message when extraction fails', async () => {
+      const apiError = {
+        error: {
+          code: 400,
+          message: 'API key not valid. Please pass a valid API key.',
+          status: 'INVALID_ARGUMENT',
+        },
+      };
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(JSON.stringify(apiError), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const file = new File(['pngbytes'], 'bad-key.png', { type: 'image/png' });
+      const outcome = await extractTipFromImage(file, 'bad-key');
+
+      expect(outcome.ok).toBe(false);
+      expect(outcome.fallbackNotice).toContain('API key not valid. Please pass a valid API key.');
+      expect(errorSpy).toHaveBeenCalledWith('Gemini screenshot extraction error:', apiError);
+    });
   });
 });

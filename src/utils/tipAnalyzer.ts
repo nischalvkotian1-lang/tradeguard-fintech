@@ -531,6 +531,139 @@ function fileToBase64(file: File): Promise<{ base64: string; mimeType: string }>
   });
 }
 
+interface GeminiModelInfo {
+  name?: string;
+  supportedGenerationMethods?: string[];
+}
+
+interface GeminiApiErrorPayload {
+  error?: {
+    code?: number;
+    message?: string;
+    status?: string;
+  };
+}
+
+function normalizeGeminiModelId(modelId: string): string {
+  return modelId.trim().replace(/^models\//i, '');
+}
+
+function buildGeminiGenerateEndpoint(modelId: string, apiKey: string): string {
+  const normalizedModelId = normalizeGeminiModelId(modelId);
+  return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    normalizedModelId
+  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+}
+
+async function parseErrorJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+function extractGeminiErrorMessage(errorJson: unknown): string | null {
+  if (errorJson && typeof errorJson === 'object' && 'error' in errorJson) {
+    const errObj = (errorJson as GeminiApiErrorPayload).error;
+    if (errObj && typeof errObj.message === 'string' && errObj.message.trim()) {
+      return errObj.message.trim();
+    }
+  }
+  return null;
+}
+
+async function findFallbackFlashModel(apiKey: string, failedModelId: string): Promise<string | null> {
+  try {
+    const modelsUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+    const response = await fetch(modelsUrl);
+    if (!response.ok) {
+      const errorJson = await parseErrorJson(response);
+      console.error('Gemini models list error:', errorJson ?? { status: response.status });
+      return null;
+    }
+
+    const data = await response.json();
+    const models: GeminiModelInfo[] = Array.isArray(data?.models) ? data.models : [];
+    const failedClean = normalizeGeminiModelId(failedModelId).toLowerCase();
+
+    const candidates = models
+      .filter((m) => {
+        if (typeof m.name !== 'string') return false;
+        const methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+        if (!methods.includes('generateContent')) return false;
+        const cleanId = normalizeGeminiModelId(m.name).toLowerCase();
+        return cleanId.includes('flash') && cleanId !== failedClean;
+      })
+      .map((m) => normalizeGeminiModelId(m.name!));
+
+    if (candidates.length === 0) {
+      return null;
+    }
+
+    const stableCandidate = candidates.find((id) => !/exp|preview|lite/i.test(id));
+    return stableCandidate ?? candidates[0];
+  } catch (err) {
+    console.error('Gemini models list request failed:', err);
+    return null;
+  }
+}
+
+async function callGeminiGenerateContent(
+  modelId: string,
+  apiKey: string,
+  base64: string,
+  mimeType: string
+): Promise<{ ok: boolean; status: number; payload: unknown; errorJson: unknown; errorMessage: string | null }> {
+  const endpoint = buildGeminiGenerateEndpoint(modelId, apiKey);
+  const prompt =
+    'Extract stock tip details from this Indian equity WhatsApp, Telegram, or social media screenshot. Return strict JSON with keys: ticker (string or null), companyName (string or null), claimedTargetPrice (number or null), claimedTimeframe (string or null), urgencyPhrases (array of strings), extractedText (full verbatim text from screenshot).';
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [
+        {
+          parts: [
+            { text: prompt },
+            {
+              inline_data: {
+                mime_type: mimeType,
+                data: base64,
+              },
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        temperature: 0.1,
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    const errorJson = await parseErrorJson(response);
+    return {
+      ok: false,
+      status: response.status,
+      payload: null,
+      errorJson,
+      errorMessage: extractGeminiErrorMessage(errorJson),
+    };
+  }
+
+  const payload = await response.json();
+  return {
+    ok: true,
+    status: response.status,
+    payload,
+    errorJson: null,
+    errorMessage: null,
+  };
+}
+
 export async function extractTipFromImage(
   file: File,
   apiKeyOverride?: string
@@ -552,46 +685,31 @@ export async function extractTipFromImage(
 
   try {
     const { base64, mimeType } = await fileToBase64(file);
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-      apiKey
-    )}`;
+    const primaryModelId = 'gemini-2.5-flash';
 
-    const prompt =
-      'Extract stock tip details from this Indian equity WhatsApp, Telegram, or social media screenshot. Return strict JSON with keys: ticker (string or null), companyName (string or null), claimedTargetPrice (number or null), claimedTimeframe (string or null), urgencyPhrases (array of strings), extractedText (full verbatim text from screenshot).';
+    let attempt = await callGeminiGenerateContent(primaryModelId, apiKey, base64, mimeType);
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: prompt },
-              {
-                inline_data: {
-                  mime_type: mimeType,
-                  data: base64,
-                },
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
-      }),
-    });
+    if (!attempt.ok && attempt.status === 404) {
+      console.error('Gemini primary model returned 404:', attempt.errorJson ?? { status: 404, model: primaryModelId });
+      const fallbackModelId = await findFallbackFlashModel(apiKey, primaryModelId);
+      if (fallbackModelId) {
+        attempt = await callGeminiGenerateContent(fallbackModelId, apiKey, base64, mimeType);
+      }
+    }
 
-    if (!response.ok) {
+    if (!attempt.ok) {
+      console.error('Gemini screenshot extraction error:', attempt.errorJson ?? { status: attempt.status });
+      const detail = attempt.errorMessage || `HTTP ${attempt.status}`;
       return {
         ok: false,
         extracted: null,
-        fallbackNotice: `Screenshot extraction returned HTTP ${response.status}. Please paste the tip text below or select a sample preset.`,
+        fallbackNotice: `Screenshot extraction failed: ${detail}. Please paste the tip text below or select a sample preset.`,
       };
     }
 
-    const payload = await response.json();
+    const payload = attempt.payload as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    } | null;
     const rawJson = payload?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (typeof rawJson !== 'string' || !rawJson.trim()) {
       return {
@@ -619,12 +737,13 @@ export async function extractTipFromImage(
       },
       fallbackNotice: null,
     };
-  } catch {
+  } catch (err) {
+    console.error('Gemini screenshot extraction exception:', err);
+    const message = err instanceof Error && err.message ? err.message : 'Unexpected extraction error';
     return {
       ok: false,
       extracted: null,
-      fallbackNotice:
-        'Screenshot extraction failed or rate-limited. Please paste the tip text below or use one of the sample presets.',
+      fallbackNotice: `Screenshot extraction failed: ${message}. Please paste the tip text below or use one of the sample presets.`,
     };
   }
 }

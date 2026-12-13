@@ -29,10 +29,12 @@ import SearchCard from './components/SearchCard';
 import RiskPlanCard from './components/RiskPlanCard';
 import AgentCommitteeCard from './components/AgentCommitteeCard';
 import TipAuditor from './components/TipAuditor';
+import BehaviorGuardPanel, { BehaviorPrecheckStrip, GuardRevealMode } from './components/BehaviorGuardPanel';
 import { RiskSettingsCard, RiskLevel } from './components/RiskSettingsCard';
 import { calculateRiskPlan, RiskPlanResult, normalizeRiskTolerance } from './utils/riskEngine';
+import { evaluateBehavioralRisk } from './utils/behaviorGuard';
 import { runCommitteeOrchestration, StockContext } from './utils/committeeOrchestrator';
-import { NSE_STOCKS, NSEStock, getBaselinePrice } from './data/nseStocks';
+import { NSE_STOCKS, NSEStock, getBaselinePrice, getStockMarketSnapshot } from './data/nseStocks';
 import {
   AgentPerspective,
   DebateRebuttal,
@@ -219,6 +221,9 @@ export default function App() {
   const [riskLevel, setRiskLevel] = useState<RiskLevel>('moderate');
   const [stopLossPct, setStopLossPct] = useState<number>(6.0);
   const [rrRatio, setRrRatio] = useState<number>(2.0);
+  const [recentLossStreak, setRecentLossStreak] = useState<number>(0);
+  const [simulateFomoSpike, setSimulateFomoSpike] = useState<boolean>(false);
+  const [guardMode, setGuardMode] = useState<GuardRevealMode>('locked');
 
   const handleSelectRiskLevel = (level: 'low' | 'moderate' | 'high') => {
     setRiskLevel(level);
@@ -553,6 +558,64 @@ export default function App() {
     };
   }, [price, capital, stopLossPct, rrRatio, riskPlan]);
 
+  const baseSym = sym.replace(/\.(NS|BO|BSE)$/, '');
+  const cachedMeta = CACHED_FALLBACK[baseSym];
+
+  const marketSnapshot = useMemo(() => getStockMarketSnapshot(baseSym), [baseSym]);
+
+  const behaviorResult = useMemo(() => {
+    const effectiveIntradayChange = simulateFomoSpike ? 9.5 : marketSnapshot.intradayChangePercent;
+    const effectiveWeek52High = rawFundamentals?.fiftyTwoWeekHigh ?? marketSnapshot.week52High;
+    const effectivePe = rawFundamentals?.peRatio ?? marketSnapshot.peRatio;
+    return evaluateBehavioralRisk({
+      currentPrice: price,
+      week52High: effectiveWeek52High,
+      peRatio: effectivePe,
+      intradayChangePercent: effectiveIntradayChange,
+      riskPercentOfCapital: calc.capitalAtRiskPct,
+      recentLossStreak,
+      baseRecommendedShares: riskPlan.recommendedShares,
+      baseCapitalAllocated: riskPlan.capitalAllocated,
+    });
+  }, [
+    simulateFomoSpike,
+    marketSnapshot,
+    rawFundamentals,
+    price,
+    calc.capitalAtRiskPct,
+    recentLossStreak,
+    riskPlan.recommendedShares,
+    riskPlan.capitalAllocated,
+  ]);
+
+  useEffect(() => {
+    setGuardMode('locked');
+  }, [sym, stopLossPct, recentLossStreak, simulateFomoSpike]);
+
+  const isCircuitBreakerActive = behaviorResult.status === 'CIRCUIT_BREAKER_ACTIVE';
+  const isPositionLocked = isCircuitBreakerActive && guardMode === 'locked' && hasPrice && hasBudget;
+  const isThrottledActive = isCircuitBreakerActive && guardMode !== 'unlocked_full';
+
+  const activeCalc = useMemo(() => {
+    if (!isThrottledActive) {
+      return calc;
+    }
+    const throttledShares = behaviorResult.throttledShares;
+    const throttledCapital = behaviorResult.throttledCapital;
+    const throttledRisk = Number((throttledShares * calc.riskPerShare).toFixed(2));
+    const throttledProfit = Number((throttledShares * (calc.target - price)).toFixed(2));
+    return {
+      ...calc,
+      positionSize: throttledShares,
+      positionValue: throttledCapital,
+      actualRisk: throttledRisk,
+      maxRiskAmount: throttledRisk,
+      potentialProfit: throttledProfit,
+      capitalAtRiskPct: capital > 0 ? Number(((throttledRisk / capital) * 100).toFixed(2)) : 0,
+      capitalDeployedPct: capital > 0 ? Number(((throttledCapital / capital) * 100).toFixed(1)) : 0,
+    };
+  }, [isThrottledActive, calc, behaviorResult.throttledShares, behaviorResult.throttledCapital, price, capital]);
+
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -562,21 +625,23 @@ export default function App() {
     const slFormatted = (riskPlan.stopLossPct * 100) % 1 === 0
       ? (riskPlan.stopLossPct * 100).toFixed(0)
       : (riskPlan.stopLossPct * 100).toFixed(1);
+    const activeBuffer = Math.max(0, Number((capital - activeCalc.positionValue).toFixed(2)));
+    const activeBufferPct = capital > 0 ? Number(((activeBuffer / capital) * 100).toFixed(1)) : 0;
     return [
       line,
       `🎯 TRADEGUARD EXECUTION PLAN: ${sym || 'UNKNOWN'}`,
-      `• Action: BUY ${formatNumber(riskPlan.recommendedShares)} Whole Shares`,
+      `• Action: BUY ${formatNumber(activeCalc.positionSize)} Whole Shares`,
       `• Entry Price: ${formatMoney(price, currency)}`,
-      `• Planned Stop Loss: ${formatMoney(riskPlan.plannedStopLossPrice || calc.stopLoss, currency)} (-${slFormatted}%)`,
-      `• Take Profit Target: ${formatMoney(calc.target, currency)} (+${targetPct.toFixed(1)}%)`,
+      `• Planned Stop Loss: ${formatMoney(riskPlan.plannedStopLossPrice || activeCalc.stopLoss, currency)} (-${slFormatted}%)`,
+      `• Take Profit Target: ${formatMoney(activeCalc.target, currency)} (+${targetPct.toFixed(1)}%)`,
       `• Risk : Reward = 1 : ${formatRatio(rrRatio)}`,
-      `• Capital Allocated: ${capital > 0 ? `${formatMoney(riskPlan.capitalAllocated, currency)} (${riskPlan.capitalAllocatedPct}%)` : `${CURRENCY_META[currency].symbol}0 (—)`}`,
-      `• Cash Buffer: ${capital > 0 ? `${formatMoney(riskPlan.unallocatedBuffer, currency)} (${riskPlan.unallocatedBufferPct}%)` : `${CURRENCY_META[currency].symbol}0 (—)`}`,
-      `• Max Planned Loss at Risk: ${capital > 0 ? formatMoney(riskPlan.maxPlannedLoss, currency) : `${CURRENCY_META[currency].symbol}0`}`,
+      `• Capital Allocated: ${capital > 0 ? `${formatMoney(activeCalc.positionValue, currency)} (${activeCalc.capitalDeployedPct}%)` : `${CURRENCY_META[currency].symbol}0 (—)`}`,
+      `• Cash Buffer: ${capital > 0 ? `${formatMoney(activeBuffer, currency)} (${activeBufferPct}%)` : `${CURRENCY_META[currency].symbol}0 (—)`}`,
+      `• Max Planned Loss at Risk: ${capital > 0 ? formatMoney(activeCalc.actualRisk, currency) : `${CURRENCY_META[currency].symbol}0`}`,
       `• Disclaimer: Planned stop-loss trigger. Execution price depends on market liquidity and order matching.`,
       line,
     ].join('\n');
-  }, [sym, calc, riskPlan, price, currency, stopLossPct, rrRatio, capital]);
+  }, [sym, activeCalc, riskPlan, price, currency, stopLossPct, rrRatio, capital]);
 
   const handleCopy = useCallback(async () => {
     if (capital <= 0) return;
@@ -590,16 +655,13 @@ export default function App() {
       ta.style.opacity = '0';
       document.body.appendChild(ta);
       ta.select();
-      try { document.execCommand('copy'); } catch { /* ignore */ }
+      try { document.execCommand('copy'); } catch {}
       document.body.removeChild(ta);
     }
     setCopied(true);
     if (copyTimer.current) clearTimeout(copyTimer.current);
     copyTimer.current = setTimeout(() => setCopied(false), 2000);
   }, [buildExecutionPlan, capital]);
-
-  const baseSym = sym.replace(/\.(NS|BO|BSE)$/, '');
-  const cachedMeta = CACHED_FALLBACK[baseSym];
 
   const rawDE = rawFundamentals?.debtToEquity ?? cachedMeta?.debtToEquity ?? null;
   const sanitizedDE = (rawDE != null && (rawDE > 25 || rawDE < 0)) ? (rawDE > 25 ? 2.50 : 0.50) : rawDE;
@@ -788,6 +850,14 @@ export default function App() {
                 livePrice={price}
               />
             </div>
+            <div className="relative z-10">
+              <BehaviorPrecheckStrip
+                recentLossStreak={recentLossStreak}
+                onChangeLossStreak={setRecentLossStreak}
+                simulateFomoSpike={simulateFomoSpike}
+                onToggleSimulateFomoSpike={() => setSimulateFomoSpike((prev) => !prev)}
+              />
+            </div>
             <div className="relative z-0">
               <FundamentalSafetyCard
                 health={health}
@@ -818,15 +888,30 @@ export default function App() {
               stopLossPct={stopLossPct}
               rrRatio={rrRatio}
             />
+            {hasPrice && (
+              <BehaviorGuardPanel
+                result={behaviorResult}
+                baseRecommendedShares={riskPlan.recommendedShares}
+                baseCapitalAllocated={riskPlan.capitalAllocated}
+                maxPlannedLoss={riskPlan.maxPlannedLoss}
+                guardMode={guardMode}
+                onUnlockSafe={() => setGuardMode('unlocked_safe')}
+                onSelectFullSize={() => setGuardMode('unlocked_full')}
+                onSelectSafeSize={() => setGuardMode('unlocked_safe')}
+                resetSignal={`${sym}|${stopLossPct}|${recentLossStreak}|${simulateFomoSpike}`}
+              />
+            )}
             <ResultsGrid
-              calc={calc}
+              calc={activeCalc}
               riskPlan={riskPlan}
               currency={currency}
-              riskPct={calc.capitalAtRiskPct}
+              riskPct={activeCalc.capitalAtRiskPct}
               active={hasPrice}
               hasBudget={hasBudget}
               symbol={sym}
               rrRatio={rrRatio}
+              isPositionLocked={isPositionLocked}
+              isThrottled={isThrottledActive}
               onCopy={handleCopy}
               copied={copied}
               onConvene={handleConveneCommittee}
@@ -1233,6 +1318,8 @@ function ResultsGrid({
   hasBudget,
   symbol,
   rrRatio,
+  isPositionLocked = false,
+  isThrottled = false,
   onCopy,
   copied,
   onConvene,
@@ -1250,6 +1337,8 @@ function ResultsGrid({
   hasBudget: boolean;
   symbol: string;
   rrRatio: number;
+  isPositionLocked?: boolean;
+  isThrottled?: boolean;
   onCopy: () => void;
   copied: boolean;
   onConvene?: () => void;
@@ -1274,14 +1363,32 @@ function ResultsGrid({
       className="space-y-4"
     >
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-2">
-        <StatCard
-          icon={Layers}
-          label="Recommended Position"
-          value={hasBudget ? formatNumber(calc.positionSize) : '0'}
-          unit="whole shares"
-          accent="green"
-          highlight
-        />
+        <div className="relative">
+          <div className={isPositionLocked ? 'blur-sm select-none pointer-events-none opacity-60' : ''}>
+            <StatCard
+              icon={Layers}
+              label="Recommended Position"
+              value={hasBudget ? formatNumber(calc.positionSize) : '0'}
+              unit={isThrottled ? '50% protected shares' : 'whole shares'}
+              accent="green"
+              highlight
+            />
+          </div>
+          {isPositionLocked && (
+            <div
+              data-testid="position-lock-overlay"
+              className="absolute inset-0 flex flex-col items-center justify-center rounded-xl border border-amber-400/50 bg-navy-950/75 p-2 text-center backdrop-blur-[2px]"
+            >
+              <Lock className="h-4 w-4 text-amber-300 mb-1" aria-hidden="true" />
+              <span className="text-[11px] font-bold text-amber-200">
+                Cooling-Off Guard Active
+              </span>
+              <span className="font-mono text-[10px] text-emerald-300 font-semibold">
+                Safe 50% Size: {formatNumber(calc.positionSize)} shares
+              </span>
+            </div>
+          )}
+        </div>
         <StatCard
           icon={Crosshair}
           label="Max Capital at Risk"
@@ -1327,7 +1434,17 @@ function ResultsGrid({
           {riskPlan && (
             <SummaryRow
               label="Unallocated cash buffer"
-              value={hasBudget ? `${formatMoney(riskPlan.unallocatedBuffer, currency)} (${riskPlan.unallocatedBufferPct.toFixed(1)}%)` : `${currSymbol}0 (—)`}
+              value={
+                hasBudget
+                  ? isThrottled
+                    ? `${formatMoney(Math.max(0, riskPlan.budget - calc.positionValue), currency)} (${
+                        riskPlan.budget > 0
+                          ? (((Math.max(0, riskPlan.budget - calc.positionValue)) / riskPlan.budget) * 100).toFixed(1)
+                          : '0.0'
+                      }%)`
+                    : `${formatMoney(riskPlan.unallocatedBuffer, currency)} (${riskPlan.unallocatedBufferPct.toFixed(1)}%)`
+                  : `${currSymbol}0 (—)`
+              }
               valueClass="text-slate-300"
             />
           )}
