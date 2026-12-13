@@ -317,4 +317,29 @@ describe('TradeGuard App Component Integration Tests', () => {
       expect(screen.getByText(/Send to Priya Sharma on WhatsApp/i)).toBeInTheDocument();
     });
   });
+
+  describe('9. PortfolioStressTest L4 Scanner', () => {
+    it('opens Stress Test tab, detects Hidden Banking Trap, simulates -20% crash, and switches to Trade Audit', async () => {
+      render(<App />);
+
+      const stressTab = screen.getByTestId('nav-tab-stress');
+      fireEvent.click(stressTab);
+      expect(stressTab).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByText(/Hidden Correlation & Crash Stress-Test Scanner/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Hidden Banking Trap/i }));
+      expect(screen.getByTestId('diversification-grade')).toHaveTextContent('FRAGILE');
+      expect(screen.getByTestId('concentration-warnings')).toHaveTextContent(/Banking/i);
+
+      fireEvent.click(screen.getByRole('button', { name: /-20% Bear Crash/i }));
+      expect(screen.getByTestId('crash-recovery-gain')).toHaveTextContent(/\+/);
+
+      const auditButtons = screen.getAllByRole('button', { name: /Audit Stock/i });
+      fireEvent.click(auditButtons[0]);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('nav-tab-trade')).toHaveAttribute('aria-selected', 'true');
+      });
+    });
+  });
 });

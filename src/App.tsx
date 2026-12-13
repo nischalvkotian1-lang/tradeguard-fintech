@@ -24,6 +24,7 @@ import {
   Loader2,
   AlertCircle,
   Info,
+  BarChart3,
 } from 'lucide-react';
 import SearchCard from './components/SearchCard';
 import RiskPlanCard from './components/RiskPlanCard';
@@ -32,6 +33,7 @@ import TipAuditor from './components/TipAuditor';
 import BehaviorGuardPanel, { BehaviorPrecheckStrip, GuardRevealMode } from './components/BehaviorGuardPanel';
 import HouseholdGuardTab from './components/HouseholdGuardTab';
 import AccountabilityModal from './components/AccountabilityModal';
+import PortfolioStressTest from './components/PortfolioStressTest';
 import { RiskSettingsCard, RiskLevel } from './components/RiskSettingsCard';
 import { calculateRiskPlan, RiskPlanResult, normalizeRiskTolerance } from './utils/riskEngine';
 import { evaluateBehavioralRisk } from './utils/behaviorGuard';
@@ -223,7 +225,7 @@ function scoreFundamentals(data: Pick<FundamentalData, 'marketCap' | 'netIncome'
   return { checks, passCount, isHighRisk };
 }
 
-type WorkspaceTab = 'trade' | 'scam' | 'family';
+type WorkspaceTab = 'trade' | 'scam' | 'family' | 'stress';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('trade');
@@ -873,6 +875,18 @@ export default function App() {
     }
   }, [price, capital, sym, stockContext, riskPlan, selectedMasterIds]);
 
+  const handleSwitchToTradeAudit = useCallback((ticker: string) => {
+    const clean = ticker.trim().toUpperCase().replace(/\.(NS|BO|BSE)$/i, '');
+    const matchedStock = NSE_STOCKS.find((s) => s.displaySymbol.toUpperCase() === clean);
+    setSymbol(clean);
+    setLivePrice(getBaselinePrice(clean));
+    setLiveCompany(matchedStock?.name || `${clean} Ltd`);
+    setPriceSource('TradeGuard Verified Baseline');
+    setPriceTimestamp(new Date().toISOString());
+    setPriceFetchState('success');
+    setActiveTab('trade');
+  }, []);
+
   return (
     <div className="min-h-screen bg-navy-950 text-slate-100 grid-bg">
       {/* Skip to Main Content Link for Keyboard Users (WCAG 2.1 AA) */}
@@ -947,25 +961,32 @@ export default function App() {
                 L3
               </span>
             </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'stress'}
+              data-testid="nav-tab-stress"
+              onClick={() => setActiveTab('stress')}
+              className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer ${
+                activeTab === 'stress'
+                  ? 'border border-cyan-400/50 bg-cyan-500/15 text-cyan-200 shadow-[0_0_14px_rgba(34,211,238,0.2)]'
+                  : 'border border-transparent text-slate-400 hover:bg-white/5 hover:text-slate-200'
+              }`}
+            >
+              <BarChart3 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Stress Test</span>
+              <span className="rounded-full border border-cyan-400/35 bg-cyan-500/15 px-1.5 py-0.2 font-mono text-[9px] font-extrabold uppercase tracking-wider text-cyan-300">
+                L4
+              </span>
+            </button>
           </div>
         </nav>
       </div>
 
       <main id="main-content" className="mx-auto max-w-6xl px-4 pb-20 pt-6 sm:px-6 lg:px-8 space-y-6">
         {activeTab === 'scam' ? (
-          <TipAuditor
-            onRunPositionAudit={(auditedTicker) => {
-              const clean = auditedTicker.trim().toUpperCase().replace(/\.(NS|BO|BSE)$/i, '');
-              const matchedStock = NSE_STOCKS.find((s) => s.displaySymbol.toUpperCase() === clean);
-              setSymbol(clean);
-              setLivePrice(getBaselinePrice(clean));
-              setLiveCompany(matchedStock?.name || `${clean} Ltd`);
-              setPriceSource('TradeGuard Verified Baseline');
-              setPriceTimestamp(new Date().toISOString());
-              setPriceFetchState('success');
-              setActiveTab('trade');
-            }}
-          />
+          <TipAuditor onRunPositionAudit={handleSwitchToTradeAudit} />
         ) : activeTab === 'family' ? (
           <HouseholdGuardTab
             settings={householdSettings}
@@ -974,6 +995,8 @@ export default function App() {
             onRemoveTrade={handleRemoveLoggedTrade}
             onResetLedger={handleResetMonthlyLedger}
           />
+        ) : activeTab === 'stress' ? (
+          <PortfolioStressTest onAuditStock={handleSwitchToTradeAudit} />
         ) : (
         <section aria-labelledby="portfolio-config-heading" className="grid gap-6 lg:grid-cols-5 items-start">
           <h2 id="portfolio-config-heading" className="sr-only">
