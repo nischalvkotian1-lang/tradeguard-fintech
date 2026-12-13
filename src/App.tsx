@@ -28,10 +28,11 @@ import {
 import SearchCard from './components/SearchCard';
 import RiskPlanCard from './components/RiskPlanCard';
 import AgentCommitteeCard from './components/AgentCommitteeCard';
+import TipAuditor from './components/TipAuditor';
 import { RiskSettingsCard, RiskLevel } from './components/RiskSettingsCard';
 import { calculateRiskPlan, RiskPlanResult, normalizeRiskTolerance } from './utils/riskEngine';
 import { runCommitteeOrchestration, StockContext } from './utils/committeeOrchestrator';
-import { NSE_STOCKS, NSEStock } from './data/nseStocks';
+import { NSE_STOCKS, NSEStock, getBaselinePrice } from './data/nseStocks';
 import {
   AgentPerspective,
   DebateRebuttal,
@@ -208,7 +209,10 @@ function scoreFundamentals(data: Pick<FundamentalData, 'marketCap' | 'netIncome'
   return { checks, passCount, isHighRisk };
 }
 
+type WorkspaceTab = 'trade' | 'scam';
+
 export default function App() {
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('trade');
   const [symbol, setSymbol] = useState('');
   const [capitalRaw, setCapitalRaw] = useState('');
   const currency: Currency = 'INR';
@@ -336,9 +340,8 @@ export default function App() {
 
       if (!supabaseUrl || !supabaseKey) {
         clearTimeout(timeoutId);
-        // Safe offline/fallback price handler when Supabase environment variables are unconfigured
         const fallbackStock = NSE_STOCKS.find((s: NSEStock) => s.symbol.replace(/\.NS$/, '') === base || s.displaySymbol === base);
-        const baselinePrice = base === 'RELIANCE' ? 2450.0 : base === 'TCS' ? 3850.0 : base === 'INFY' ? 1720.0 : 1250.0;
+        const baselinePrice = getBaselinePrice(base);
         setLivePrice(baselinePrice);
         setLiveCompany(fallbackStock?.name || `${base} Ltd`);
         setPriceSource('TradeGuard Verified Baseline');
@@ -684,16 +687,73 @@ export default function App() {
 
       <DisclaimerBanner />
 
-      <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-6 lg:px-8 space-y-4">
         <Header />
+
+        <nav aria-label="TradeGuard Firewall Modules" className="flex items-center justify-between gap-3">
+          <div
+            role="tablist"
+            aria-label="Workspace Views"
+            className="inline-flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-700/70 bg-navy-900/90 p-1.5 shadow-lg backdrop-blur-md"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'trade'}
+              data-testid="nav-tab-trade"
+              onClick={() => setActiveTab('trade')}
+              className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer ${
+                activeTab === 'trade'
+                  ? 'border border-emerald-400/50 bg-emerald-500/15 text-emerald-300 shadow-[0_0_14px_rgba(16,185,129,0.2)]'
+                  : 'border border-transparent text-slate-400 hover:bg-white/5 hover:text-slate-200'
+              }`}
+            >
+              <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Trade Audit</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'scam'}
+              data-testid="nav-tab-scam"
+              onClick={() => setActiveTab('scam')}
+              className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer ${
+                activeTab === 'scam'
+                  ? 'border border-amber-400/50 bg-amber-500/15 text-amber-200 shadow-[0_0_14px_rgba(251,191,36,0.2)]'
+                  : 'border border-transparent text-slate-400 hover:bg-white/5 hover:text-slate-200'
+              }`}
+            >
+              <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Scam Auditor</span>
+              <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-1.5 py-0.2 font-mono text-[9px] font-extrabold uppercase tracking-wider text-amber-300">
+                L1
+              </span>
+            </button>
+          </div>
+        </nav>
       </div>
 
       <main id="main-content" className="mx-auto max-w-6xl px-4 pb-20 pt-6 sm:px-6 lg:px-8 space-y-6">
+        {activeTab === 'scam' ? (
+          <TipAuditor
+            onRunPositionAudit={(auditedTicker) => {
+              const clean = auditedTicker.trim().toUpperCase().replace(/\.(NS|BO|BSE)$/i, '');
+              const matchedStock = NSE_STOCKS.find((s) => s.displaySymbol.toUpperCase() === clean);
+              setSymbol(clean);
+              setLivePrice(getBaselinePrice(clean));
+              setLiveCompany(matchedStock?.name || `${clean} Ltd`);
+              setPriceSource('TradeGuard Verified Baseline');
+              setPriceTimestamp(new Date().toISOString());
+              setPriceFetchState('success');
+              setActiveTab('trade');
+            }}
+          />
+        ) : (
         <section aria-labelledby="portfolio-config-heading" className="grid gap-6 lg:grid-cols-5 items-start">
           <h2 id="portfolio-config-heading" className="sr-only">
             Stock Selection and Quantitative Risk Controls
           </h2>
-          {/* Left Column: Ticker & Risk Parameters */}
           <div className="lg:col-span-2 space-y-6">
             <div className="relative z-30">
               <SearchCard
@@ -708,7 +768,7 @@ export default function App() {
                 priceError={priceError}
                 onSelectStock={(stock) => {
                   const base = stock.displaySymbol;
-                  const baselinePrice = base === 'RELIANCE' ? 2450.0 : base === 'TCS' ? 3850.0 : base === 'INFY' ? 1720.0 : 1250.0;
+                  const baselinePrice = getBaselinePrice(base);
                   setLivePrice(baselinePrice);
                   setLiveCompany(stock.name);
                   setPriceSource('TradeGuard Verified Baseline');
@@ -793,6 +853,7 @@ export default function App() {
             <CopyToast visible={copied} />
           </div>
         </section>
+        )}
       </main>
 
       <Footer />

@@ -209,4 +209,31 @@ describe('TradeGuard App Component Integration Tests', () => {
       );
     });
   });
+
+  describe('6. Navigation Shell & Scam Auditor Module', () => {
+    it('switches between Trade Audit and Scam Auditor tabs and transfers audited stock to Trade Audit', async () => {
+      render(<App />);
+
+      const tradeTab = screen.getByTestId('nav-tab-trade');
+      const scamTab = screen.getByTestId('nav-tab-scam');
+      expect(tradeTab).toHaveAttribute('aria-selected', 'true');
+      expect(scamTab).toHaveAttribute('aria-selected', 'false');
+
+      fireEvent.click(scamTab);
+      expect(scamTab).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByText(/Tip-to-Trap Scam & Screenshot Auditor/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /WhatsApp Operator Tip/i }));
+
+      expect(screen.getByTestId('trap-level-badge')).toHaveTextContent('HIGH PROBABILITY TRAP');
+
+      fireEvent.click(screen.getByRole('button', { name: /Run Full Position-Size Audit/i }));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('nav-tab-trade')).toHaveAttribute('aria-selected', 'true');
+        const searchInput = screen.getByLabelText(/search nse stock symbol/i) as HTMLInputElement;
+        expect(searchInput.value).toBe('SUZLON');
+      });
+    });
+  });
 });
