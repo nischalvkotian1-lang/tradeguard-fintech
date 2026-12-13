@@ -6,6 +6,7 @@ import App from './App';
 describe('TradeGuard App Component Integration Tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
   });
 
   afterEach(() => {
@@ -273,6 +274,47 @@ describe('TradeGuard App Component Integration Tests', () => {
       expect(
         screen.getByRole('button', { name: /Reveal Original Full Quantity/i })
       ).toBeInTheDocument();
+    });
+  });
+
+  describe('8. HouseholdGuard Family Guard Tab & Accountability Modal', () => {
+    it('allows configuring demo family profile, logging safe trades, and triggering AccountabilityModal on blocked stocks', async () => {
+      render(<App />);
+
+      const familyTab = screen.getByTestId('nav-tab-family');
+      fireEvent.click(familyTab);
+      expect(familyTab).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByText(/Household Second-Signature Guardrail/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Load Demo Family Profile/i }));
+      expect((screen.getByLabelText(/Accountability Partner Name/i) as HTMLInputElement).value).toBe(
+        'Priya Sharma'
+      );
+
+      fireEvent.click(screen.getByTestId('nav-tab-trade'));
+
+      const searchInput = screen.getByLabelText(/search nse stock symbol/i);
+      fireEvent.change(searchInput, { target: { value: 'TCS' } });
+      const tcsItem = await screen.findByText(/tata consultancy services/i);
+      fireEvent.click(tcsItem);
+
+      const budgetInput = screen.getByLabelText(/trade capital allocation in ₹/i);
+      fireEvent.change(budgetInput, { target: { value: '100000' } });
+
+      fireEvent.click(screen.getByRole('button', { name: /Log Trade Risk to Monthly Cap/i }));
+      expect(screen.getByText(/Logged .* risk for TCS to Monthly Household Cap/i)).toBeInTheDocument();
+
+      fireEvent.change(searchInput, { target: { value: 'ADANIENT' } });
+      const adaniItem = await screen.findByText(/adani enterprises/i);
+      fireEvent.click(adaniItem);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('household-alert-banner-btn')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByTestId('household-alert-banner-btn'));
+      expect(screen.getByTestId('accountability-modal')).toBeInTheDocument();
+      expect(screen.getByText(/Send to Priya Sharma on WhatsApp/i)).toBeInTheDocument();
     });
   });
 });

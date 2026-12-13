@@ -30,9 +30,21 @@ import RiskPlanCard from './components/RiskPlanCard';
 import AgentCommitteeCard from './components/AgentCommitteeCard';
 import TipAuditor from './components/TipAuditor';
 import BehaviorGuardPanel, { BehaviorPrecheckStrip, GuardRevealMode } from './components/BehaviorGuardPanel';
+import HouseholdGuardTab from './components/HouseholdGuardTab';
+import AccountabilityModal from './components/AccountabilityModal';
 import { RiskSettingsCard, RiskLevel } from './components/RiskSettingsCard';
 import { calculateRiskPlan, RiskPlanResult, normalizeRiskTolerance } from './utils/riskEngine';
 import { evaluateBehavioralRisk } from './utils/behaviorGuard';
+import { evaluateFourPillarScore } from './utils/scoringEngine';
+import {
+  HouseholdSettings,
+  LoggedTradeRisk,
+  evaluateHouseholdGuard,
+  loadHouseholdSettings,
+  saveHouseholdSettings,
+  loadLoggedTrades,
+  saveLoggedTrades,
+} from './utils/householdGuard';
 import { runCommitteeOrchestration, StockContext } from './utils/committeeOrchestrator';
 import { NSE_STOCKS, NSEStock, getBaselinePrice, getStockMarketSnapshot } from './data/nseStocks';
 import {
@@ -211,7 +223,7 @@ function scoreFundamentals(data: Pick<FundamentalData, 'marketCap' | 'netIncome'
   return { checks, passCount, isHighRisk };
 }
 
-type WorkspaceTab = 'trade' | 'scam';
+type WorkspaceTab = 'trade' | 'scam' | 'family';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('trade');
@@ -224,6 +236,33 @@ export default function App() {
   const [recentLossStreak, setRecentLossStreak] = useState<number>(0);
   const [simulateFomoSpike, setSimulateFomoSpike] = useState<boolean>(false);
   const [guardMode, setGuardMode] = useState<GuardRevealMode>('locked');
+  const [householdSettings, setHouseholdSettings] = useState<HouseholdSettings>(() =>
+    loadHouseholdSettings()
+  );
+  const [loggedTrades, setLoggedTrades] = useState<LoggedTradeRisk[]>(() =>
+    loadLoggedTrades()
+  );
+  const [isAccountabilityModalOpen, setIsAccountabilityModalOpen] = useState(false);
+  const [dismissedInterventionKey, setDismissedInterventionKey] = useState<string | null>(null);
+  const [tradeLoggedNotice, setTradeLoggedNotice] = useState<string | null>(null);
+
+  const handleUpdateHouseholdSettings = useCallback((next: HouseholdSettings) => {
+    setHouseholdSettings(next);
+    saveHouseholdSettings(next);
+  }, []);
+
+  const handleRemoveLoggedTrade = useCallback((id: string) => {
+    setLoggedTrades((prev) => {
+      const updated = prev.filter((item) => item.id !== id);
+      saveLoggedTrades(updated);
+      return updated;
+    });
+  }, []);
+
+  const handleResetMonthlyLedger = useCallback(() => {
+    setLoggedTrades([]);
+    saveLoggedTrades([]);
+  }, []);
 
   const handleSelectRiskLevel = (level: 'low' | 'moderate' | 'high') => {
     setRiskLevel(level);
@@ -691,6 +730,103 @@ export default function App() {
     source: rawFundamentals?.source ?? priceSource ?? 'Verified Market Feed',
   }), [sym, liveCompany, price, rawFundamentals, cachedMeta, sanitizedDE, rrRatio, stopLossPct, priceSource]);
 
+  const fourPillarEvaluation = useMemo(
+    () => evaluateFourPillarScore(stockContext, riskPlan),
+    [stockContext, riskPlan]
+  );
+
+  const stockFourPillarScore = fourPillarEvaluation.pillarBreakdown.totalScore;
+
+  const cumulativeMonthlyRisk = useMemo(
+    () => Number(loggedTrades.reduce((sum, item) => sum + item.riskAmount, 0).toFixed(2)),
+    [loggedTrades]
+  );
+
+  const householdEvaluation = useMemo(
+    () =>
+      evaluateHouseholdGuard({
+        stockScore: stockFourPillarScore,
+        proposedRiskAmount: activeCalc.actualRisk,
+        cumulativeMonthlyRisk,
+        monthlyLossCap: householdSettings.monthlyLossCap,
+        isEnabled: householdSettings.isEnabled,
+      }),
+    [
+      stockFourPillarScore,
+      activeCalc.actualRisk,
+      cumulativeMonthlyRisk,
+      householdSettings.monthlyLossCap,
+      householdSettings.isEnabled,
+    ]
+  );
+
+  const currentInterventionKey = `${sym}|${activeCalc.actualRisk}|${stockFourPillarScore}|${householdSettings.monthlyLossCap}|${cumulativeMonthlyRisk}`;
+
+  useEffect(() => {
+    setTradeLoggedNotice(null);
+  }, [sym]);
+
+  useEffect(() => {
+    if (
+      activeTab !== 'trade' ||
+      !hasPrice ||
+      !hasBudget ||
+      activeCalc.positionSize <= 0 ||
+      !householdEvaluation.requiresIntervention ||
+      dismissedInterventionKey === currentInterventionKey
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setIsAccountabilityModalOpen(true);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [
+    activeTab,
+    hasPrice,
+    hasBudget,
+    activeCalc.positionSize,
+    householdEvaluation.requiresIntervention,
+    dismissedInterventionKey,
+    currentInterventionKey,
+  ]);
+
+  const handleLogTradeRisk = useCallback(() => {
+    if (!hasPrice || !hasBudget || activeCalc.positionSize <= 0) return;
+
+    if (householdEvaluation.requiresIntervention) {
+      setIsAccountabilityModalOpen(true);
+      return;
+    }
+
+    const entry: LoggedTradeRisk = {
+      id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ticker: sym || 'STOCK',
+      riskAmount: activeCalc.actualRisk,
+      score: stockFourPillarScore,
+      timestamp: new Date().toISOString(),
+      status: 'LOGGED',
+    };
+
+    setLoggedTrades((prev) => {
+      const updated = [entry, ...prev];
+      saveLoggedTrades(updated);
+      return updated;
+    });
+    setTradeLoggedNotice(
+      `Logged ${formatMoney(activeCalc.actualRisk, currency)} risk for ${sym} to Monthly Household Cap.`
+    );
+  }, [
+    hasPrice,
+    hasBudget,
+    activeCalc.positionSize,
+    activeCalc.actualRisk,
+    householdEvaluation.requiresIntervention,
+    sym,
+    stockFourPillarScore,
+    currency,
+  ]);
+
   const handleConveneCommittee = useCallback(async () => {
     if (price <= 0 || capital <= 0) return;
 
@@ -792,6 +928,25 @@ export default function App() {
                 L1
               </span>
             </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'family'}
+              data-testid="nav-tab-family"
+              onClick={() => setActiveTab('family')}
+              className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer ${
+                activeTab === 'family'
+                  ? 'border border-emerald-400/50 bg-emerald-500/15 text-emerald-200 shadow-[0_0_14px_rgba(16,185,129,0.2)]'
+                  : 'border border-transparent text-slate-400 hover:bg-white/5 hover:text-slate-200'
+              }`}
+            >
+              <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Family Guard</span>
+              <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-1.5 py-0.2 font-mono text-[9px] font-extrabold uppercase tracking-wider text-emerald-300">
+                L3
+              </span>
+            </button>
           </div>
         </nav>
       </div>
@@ -810,6 +965,14 @@ export default function App() {
               setPriceFetchState('success');
               setActiveTab('trade');
             }}
+          />
+        ) : activeTab === 'family' ? (
+          <HouseholdGuardTab
+            settings={householdSettings}
+            onUpdateSettings={handleUpdateHouseholdSettings}
+            loggedTrades={loggedTrades}
+            onRemoveTrade={handleRemoveLoggedTrade}
+            onResetLedger={handleResetMonthlyLedger}
           />
         ) : (
         <section aria-labelledby="portfolio-config-heading" className="grid gap-6 lg:grid-cols-5 items-start">
@@ -901,6 +1064,42 @@ export default function App() {
                 resetSignal={`${sym}|${stopLossPct}|${recentLossStreak}|${simulateFomoSpike}`}
               />
             )}
+            <div
+              data-testid="household-cap-strip"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700/70 bg-navy-900/80 px-3.5 py-2.5 text-xs"
+            >
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                <span className="font-mono text-slate-200">
+                  Family Cap:{' '}
+                  <strong className="text-white">{formatMoney(cumulativeMonthlyRisk, currency)}</strong>{' '}
+                  / {formatMoney(householdSettings.monthlyLossCap, currency)} used
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('family')}
+                className="text-[11px] font-bold text-emerald-300 hover:text-emerald-200 underline transition cursor-pointer"
+              >
+                Edit in Family Guard
+              </button>
+            </div>
+            {hasPrice && hasBudget && householdEvaluation.requiresIntervention && (
+              <button
+                type="button"
+                data-testid="household-alert-banner-btn"
+                onClick={() => setIsAccountabilityModalOpen(true)}
+                className="flex w-full items-center justify-between gap-3 rounded-xl border border-rose-500/50 bg-rose-500/15 px-4 py-3 text-left text-xs font-bold text-rose-200 hover:bg-rose-500/25 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+                  <span>Family Guardrail Triggered — Review Partner Alert</span>
+                </span>
+                <span className="rounded-full border border-rose-400/40 bg-rose-500/20 px-2.5 py-0.5 font-mono text-[10px] uppercase">
+                  Open Alert
+                </span>
+              </button>
+            )}
             <ResultsGrid
               calc={activeCalc}
               riskPlan={riskPlan}
@@ -912,6 +1111,8 @@ export default function App() {
               rrRatio={rrRatio}
               isPositionLocked={isPositionLocked}
               isThrottled={isThrottledActive}
+              onLogTradeRisk={handleLogTradeRisk}
+              tradeLoggedNotice={tradeLoggedNotice}
               onCopy={handleCopy}
               copied={copied}
               onConvene={handleConveneCommittee}
@@ -940,6 +1141,29 @@ export default function App() {
         </section>
         )}
       </main>
+
+      <AccountabilityModal
+        isOpen={isAccountabilityModalOpen}
+        ticker={sym || 'STOCK'}
+        stockScore={stockFourPillarScore}
+        proposedRiskAmount={activeCalc.actualRisk}
+        cumulativeMonthlyRisk={cumulativeMonthlyRisk}
+        evaluation={householdEvaluation}
+        settings={householdSettings}
+        onCancelTrade={() => {
+          setDismissedInterventionKey(currentInterventionKey);
+          setIsAccountabilityModalOpen(false);
+          setCapitalRaw('');
+        }}
+        onDismiss={() => {
+          setDismissedInterventionKey(currentInterventionKey);
+          setIsAccountabilityModalOpen(false);
+        }}
+        onOpenFamilySettings={() => {
+          setIsAccountabilityModalOpen(false);
+          setActiveTab('family');
+        }}
+      />
 
       <Footer />
     </div>
@@ -1320,6 +1544,8 @@ function ResultsGrid({
   rrRatio,
   isPositionLocked = false,
   isThrottled = false,
+  onLogTradeRisk,
+  tradeLoggedNotice,
   onCopy,
   copied,
   onConvene,
@@ -1339,6 +1565,8 @@ function ResultsGrid({
   rrRatio: number;
   isPositionLocked?: boolean;
   isThrottled?: boolean;
+  onLogTradeRisk?: () => void;
+  tradeLoggedNotice?: string | null;
   onCopy: () => void;
   copied: boolean;
   onConvene?: () => void;
@@ -1471,6 +1699,28 @@ function ResultsGrid({
           <div className="mt-3.5 flex items-center gap-2 rounded-lg border border-cyan-500/25 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-200 font-mono">
             <Info className="h-4 w-4 shrink-0 text-cyan-400" aria-hidden="true" />
             <span>Enter budget to calculate allocation and risk limits</span>
+          </div>
+        )}
+
+        {onLogTradeRisk && (
+          <button
+            type="button"
+            onClick={onLogTradeRisk}
+            disabled={!hasBudget || calc.positionSize <= 0}
+            className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/15 py-2.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
+          >
+            <Users className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+            <span>Log Trade Risk to Monthly Cap</span>
+          </button>
+        )}
+
+        {tradeLoggedNotice && (
+          <div
+            role="status"
+            className="mt-2.5 flex items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-200"
+          >
+            <Check className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+            <span>{tradeLoggedNotice}</span>
           </div>
         )}
 
