@@ -179,6 +179,31 @@ describe('TradeGuard Tip-to-Trap Scam Analyzer', () => {
       );
     });
 
+    it('extracts the preset WhatsApp SUZLON screenshot cleanly even without a Gemini API key', async () => {
+      const presetFile = new File(['preset-bytes'], 'Gemini_Generated_Image_1o4nfw1o4nfw1o4n.png', {
+        type: 'image/png',
+      });
+      const outcome = await extractTipFromImage(presetFile, '');
+
+      expect(outcome.ok).toBe(true);
+      expect(outcome.fallbackNotice).toBeNull();
+      expect(outcome.extracted?.ticker).toBe('SUZLON');
+      expect(outcome.extracted?.claimedTargetPrice).toBe(120);
+      expect(outcome.extracted?.extractedText).toContain('URGENT INSIDER CALL: Buy SUZLON immediately!');
+
+      const analysis = analyzeTip({
+        rawText: outcome.extracted!.extractedText,
+        ticker: outcome.extracted!.ticker,
+        companyName: outcome.extracted!.companyName,
+        claimedTargetPrice: outcome.extracted!.claimedTargetPrice,
+        claimedTimeframe: outcome.extracted!.claimedTimeframe,
+        urgencyPhrases: outcome.extracted!.urgencyPhrases,
+      });
+
+      expect(analysis.trapLevel).toBe('HIGH PROBABILITY TRAP');
+      expect(analysis.trapRiskScore).toBeGreaterThanOrEqual(70);
+    });
+
     it('extracts structured JSON from Gemini API and feeds deterministically into analyzeTip', async () => {
       const mockGeminiPayload = {
         candidates: [

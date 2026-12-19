@@ -123,6 +123,41 @@ export const TipAuditor: React.FC<TipAuditorProps> = ({
     setAnalysis(result);
   };
 
+  const handleLoadSampleScreenshot = async () => {
+    setInputError(null);
+    setFallbackNotice(null);
+    setIsAuditing(true);
+    try {
+      const response = await fetch('/demo-whatsapp-tip.jpg');
+      if (!response.ok) {
+        setInputError('Unable to load sample WhatsApp screenshot.');
+        return;
+      }
+      const blob = await response.blob();
+      const sampleFile = new File([blob], 'demo-whatsapp-tip.jpg', {
+        type: blob.type || 'image/jpeg',
+      });
+      handleFileSelected(sampleFile);
+      const outcome = await extractTipFromImage(sampleFile);
+      if (outcome.ok && outcome.extracted) {
+        setTipText(outcome.extracted.extractedText);
+        const result = analyzeTip({
+          rawText: outcome.extracted.extractedText,
+          ticker: outcome.extracted.ticker,
+          companyName: outcome.extracted.companyName,
+          claimedTargetPrice: outcome.extracted.claimedTargetPrice,
+          claimedTimeframe: outcome.extracted.claimedTimeframe,
+          urgencyPhrases: outcome.extracted.urgencyPhrases,
+        });
+        setAnalysis(result);
+      }
+    } catch {
+      setInputError('Unable to load sample WhatsApp screenshot.');
+    } finally {
+      setIsAuditing(false);
+    }
+  };
+
   const handleAudit = async () => {
     const trimmed = tipText.trim();
     setFallbackNotice(null);
@@ -297,9 +332,20 @@ export const TipAuditor: React.FC<TipAuditorProps> = ({
         </div>
 
         <div>
-          <span className="mb-1.5 block text-xs font-medium text-slate-300">
-            Screenshot Upload (Optional · PNG / JPG / WEBP)
-          </span>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-300">
+              Screenshot Upload (Optional · PNG / JPG / WEBP)
+            </span>
+            <button
+              type="button"
+              onClick={handleLoadSampleScreenshot}
+              disabled={isAuditing}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20 transition cursor-pointer disabled:opacity-60"
+            >
+              <ImageIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>Sample Screenshot</span>
+            </button>
+          </div>
 
           {!previewUrl ? (
             <div
