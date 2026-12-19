@@ -128,13 +128,55 @@ describe('TradeGuard Tip-to-Trap Scam Analyzer', () => {
   });
 
   describe('3. Multimodal Screenshot Extraction & Fallback', () => {
-    it('returns non-blocking fallback notice when Gemini API key is missing', async () => {
+    it('returns non-blocking fallback notice without internal env names when Gemini API key is missing or placeholder', async () => {
       const file = new File(['dummy'], 'tip.png', { type: 'image/png' });
-      const outcome = await extractTipFromImage(file, '');
+      const missingOutcome = await extractTipFromImage(file, '');
 
-      expect(outcome.ok).toBe(false);
-      expect(outcome.extracted).toBeNull();
-      expect(outcome.fallbackNotice).toMatch(/paste the tip text/i);
+      expect(missingOutcome.ok).toBe(false);
+      expect(missingOutcome.extracted).toBeNull();
+      expect(missingOutcome.fallbackNotice).toMatch(/paste the tip text/i);
+      expect(missingOutcome.fallbackNotice).not.toContain('VITE_GEMINI_API_KEY');
+
+      const placeholderOutcome = await extractTipFromImage(file, '  "PASTE_KEY_HERE"  ');
+      expect(placeholderOutcome.ok).toBe(false);
+      expect(placeholderOutcome.fallbackNotice).not.toContain('VITE_GEMINI_API_KEY');
+    });
+
+    it('accepts valid AIza keys even with surrounding whitespace or quotes', async () => {
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        ticker: 'TCS',
+                        companyName: 'Tata Consultancy Services Ltd',
+                        claimedTargetPrice: 4200,
+                        claimedTimeframe: '12 months',
+                        urgencyPhrases: [],
+                        extractedText: 'TCS target ₹4200',
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+      const file = new File(['pngbytes'], 'tcs.png', { type: 'image/png' });
+      const outcome = await extractTipFromImage(file, '  "AIzaSyTestKey12345"  ');
+
+      expect(outcome.ok).toBe(true);
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AIzaSyTestKey12345',
+        expect.any(Object)
+      );
     });
 
     it('extracts structured JSON from Gemini API and feeds deterministically into analyzeTip', async () => {

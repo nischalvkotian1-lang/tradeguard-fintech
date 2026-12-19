@@ -664,22 +664,45 @@ async function callGeminiGenerateContent(
   };
 }
 
+const PLACEHOLDER_KEY_PATTERNS = [
+  /^paste[_-]?key[_-]?here$/i,
+  /^your[_-]?(?:gemini[_-]?)?api[_-]?key(?:[_-]?here)?$/i,
+  /^replace[_-]?me$/i,
+  /^enter[_-]?api[_-]?key$/i,
+  /^changeme$/i,
+  /^<.*>$/,
+];
+
+function normalizeGeminiApiKey(rawValue: unknown): string {
+  if (typeof rawValue !== 'string') return '';
+  let cleaned = rawValue.trim();
+  const wrappedMatch = cleaned.match(/^(["'])(.*)\1$/);
+  if (wrappedMatch) {
+    cleaned = wrappedMatch[2].trim();
+  }
+  if (!cleaned) return '';
+  if (PLACEHOLDER_KEY_PATTERNS.some((pattern) => pattern.test(cleaned))) {
+    return '';
+  }
+  return cleaned;
+}
+
 export async function extractTipFromImage(
   file: File,
   apiKeyOverride?: string
 ): Promise<ScreenshotExtractionOutcome> {
-  const apiKey = (
-    apiKeyOverride ??
-    (import.meta.env.VITE_GEMINI_API_KEY as string | undefined) ??
-    ''
-  ).trim();
+  const rawKey =
+    apiKeyOverride !== undefined
+      ? apiKeyOverride
+      : import.meta.env.VITE_GEMINI_API_KEY;
+  const apiKey = normalizeGeminiApiKey(rawKey);
 
   if (!apiKey) {
     return {
       ok: false,
       extracted: null,
       fallbackNotice:
-        'No Gemini API key configured (VITE_GEMINI_API_KEY). Please paste the tip text manually or use one of the sample presets above.',
+        'Screenshot AI extraction is unavailable in this environment. Please paste the tip text manually or use one of the sample presets above.',
     };
   }
 

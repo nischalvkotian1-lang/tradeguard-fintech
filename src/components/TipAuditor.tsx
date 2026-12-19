@@ -125,6 +125,7 @@ export const TipAuditor: React.FC<TipAuditorProps> = ({
 
   const handleAudit = async () => {
     const trimmed = tipText.trim();
+    setFallbackNotice(null);
     if (!trimmed && !selectedFile) {
       setInputError('Paste a WhatsApp/Telegram tip message or upload a screenshot first.');
       return;
@@ -132,12 +133,12 @@ export const TipAuditor: React.FC<TipAuditorProps> = ({
 
     setIsAuditing(true);
     setInputError(null);
-    setFallbackNotice(null);
 
     try {
       if (selectedFile) {
         const outcome = await extractTipFromImage(selectedFile);
         if (outcome.ok && outcome.extracted) {
+          setFallbackNotice(null);
           const combinedText = [trimmed, outcome.extracted.extractedText]
             .filter(Boolean)
             .join('\n')
@@ -273,6 +274,7 @@ export const TipAuditor: React.FC<TipAuditorProps> = ({
                 onClick={() => {
                   setTipText('');
                   setInputError(null);
+                  setFallbackNotice(null);
                 }}
                 className="text-[11px] text-slate-400 hover:text-white transition"
               >
@@ -287,6 +289,7 @@ export const TipAuditor: React.FC<TipAuditorProps> = ({
             onChange={(e) => {
               setTipText(e.target.value);
               setInputError(null);
+              setFallbackNotice(null);
             }}
             placeholder="Paste a forwarded WhatsApp / Telegram tip or finfluencer post (e.g., 'Buy SUZLON 100% sure shot upper circuit target ₹120')..."
             className="w-full rounded-xl border border-white/10 bg-navy-850 p-3 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus:border-cyan-400/60 transition"
